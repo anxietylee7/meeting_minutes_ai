@@ -711,6 +711,14 @@ ${deptClassRules}
    위의 "입력 들여쓰기 기호 해석 규칙"에 따라 그 단계를 그대로 마크다운 들여쓰기에 반영할 것
 9. 누군가 부탁하고 상대가 받아들인 일, 화자가 직접 약속한 일은 후속 진행에 넣었더라도 전체 요약에도 한 줄로 남길 것. 발언에 사람 이름이 나오면 요약에도 이름을 남긴다(불확실하면 "(표기 확인 필요)") (요약에서 빠지면 안 된다)
 
+10. 요약이 짧으면 실패다. 전사가 길수록 요약도 길어진다.
+    - 대주제는 전사에서 실제로 다룬 주제 수만큼 나누고, 한 대주제 아래 소주제를 1개로 끝내지 말 것.
+    - 합의된 안건도 결론 한 줄로 끝내지 말고, 그 결론에 이른 배경(제기된 문제, 이유, 우려, 조건, 구체적 사례, 수치, 일정)을 세부사항으로 함께 쓴다.
+      이때 문장은 내용 자체로 쓴다. (예: "공통 모듈 하나만 고치면 모든 화면에 반영되어 관리 지점이 한 곳으로 모임")
+      "~는 의견", "~발언이 나옴" 같은 중계 표현으로 내용을 대신하지 않는다.
+    - 의견이 갈린 쟁점은 어떤 입장들이 있었는지와 남은 쟁점을 함께 남긴다.
+    - 사례로 든 콘텐츠 이름, 일정, 수치, 사람 이름은 빼지 말고 그대로 쓴다.
+
 ★ 문장 길이 기준:
 - 각 항목은 50~90자 정도로 충실하게 작성할 것 (30자 이하로 짧게 끊지 말 것)
 - "무엇을 + 왜/어떻게/언제" 구조로 배경과 맥락을 반드시 포함시킬 것
@@ -958,29 +966,38 @@ analysis는 사용자에게 보이지 않는 작업 메모다. 짧게 쓰되, �
    - 이 회의 때문에 새로 만들거나 바꾸기로 한 것(산출물, 구조, 방식)을 우선한다.
    - 합의된 안건 중 새로 만들 대상(API, 도구, 구조)이 있으면 그것이 중심 결과다. 조건부 방침이나 세부 정책보다 앞선다.
    - "문제가 생기면 그때 ~" 같은 조건부 방침이나 가능성 논의는 중심 결과가 아니다.
-2. agreements: 논의된 안건을 빠짐없이 나열한다. (최대 12개)
+2. topics: 전사를 처음부터 끝까지 순서대로 훑으며 논의된 주제를 빠짐없이 나열한다. (최대 12개)
+   - 합의 여부와 상관없이 쓴다. 발표, 질문과 답, 구체적인 사례(콘텐츠 이름 등), 우려, 일정, 사람 이름도 모두 포함한다.
+   - points: 그 주제에서 나온 주장, 이유, 우려, 사례, 조건, 수치, 일정, 이름을 한 줄씩 쓴다. (주제당 최대 6개)
+   - 이 목록이 fullSummary의 뼈대다. 여기서 빠진 내용은 전체 요약에도 빠진다.
+3. agreements: 논의된 안건을 빠짐없이 나열한다. (최대 12개)
    - 방침, 구조, 범위, 순서, 기준처럼 "정하는 일"만 쓴다. 작업을 부탁하고 수락한 것은 agreements가 아니라 commitments에 쓴다.
    - 한 안건 안에 합의된 부분과 남은 쟁점이 함께 있으면 두 항목으로 나눈다. (예: 입력 금칙어 중 "엔진에는 전달하고 화면 표시는 클라이언트가
      처리한다"는 합의, "콘텐츠별로 실패 처리나 NPC 반응을 어떻게 할지"는 미정)
    - topic: 안건
    - proposal: 누가(화자) 무엇을 제안하거나 정리했는지 요지
    - response: 이어진 반응 요지. "네 맞아요", 요약해서 되묻기, 지지, 이의, 반응 없음 등. 반응이 몇 줄 뒤에 있어도 찾아서 쓴다.
+   - needsWork: 합의 때문에 새로 만들거나 바꿔야 할 것(API, 도구, 구조, 설정, 확인 작업 등). 없으면 null
    - status: "합의", "미정", "발표" 중 하나
      · 합의: 제안 뒤에 수락, 지지, 재확인이 있고 이의가 없음 (위 "합의 근거 규칙" ①~④). 조건부 방침도 포함.
        처음에 이견이 나왔어도 뒤에서 한쪽이 수긍하거나("아니 당연히 알아야죠", "그거를 하기 위한 거라면 되고") 정리하는 발언이 나왔으면 합의다.
      · 미정: 끝까지 의견이 갈린 채 정리되지 않았거나, 질문에 답이 없거나, 구현 위치처럼 쟁점이 남음. 이견이 있었다는 사실만으로 미정으로 두지 말 것
      · 발표: 한 사람이 설명만 했고 수락 신호가 없음
-3. commitments: 후속 진행의 근거가 되는 발언을 빠짐없이 나열한다. (최대 10개)
+4. commitments: 후속 진행의 근거가 되는 발언을 빠짐없이 나열한다. (최대 10개)
+   - agreements 중 needsWork가 있는 안건마다 kind가 "실행 필요"인 항목을 반드시 하나 쓴다. (예: 공통 API를 만들기로 했다면 "~API 구현"이 commitments에 있어야 한다)
    - speech: 발언 요지
    - kind: "요청수락"(부탁하고 상대가 받아들임), "약속"(화자가 하겠다고 함), "실행 필요"(합의된 결정을 하려면 새로 만들거나 확인해야 하는 것), "검증 계획" 중 하나
    - who: 수행 조직이나 사람. 모르면 null
+   - task: followUps에 쓸 한 문장. 무엇을 한다/만든다/확인한다/요청한다가 드러나게 쓰고, 요청이면 받는 사람 이름을 포함한다.
+   - dept: 수행 조직의 키. 발언에서 알 수 없으면 unassigned
 
 analysis를 쓴 다음에 지킬 규칙:
 - agreements 중 status가 "합의"인 안건은 빠짐없이 decisions에 쓴다. (일정 공유와 사실 보고는 제외)
   decisions의 첫 번째는 coreOutcome에 해당하는 합의로 하고, 나머지는 중요한 순서로 쓴다.
 - status가 "미정"인 안건만 fullSummary에 "추후 논의 필요" 등으로 맺어 쓴다. "합의"인 안건을 미정으로 쓰지 말 것.
+- topics의 points는 하나도 빠뜨리지 말고 fullSummary에 담는다. 합의된 안건도 결론 한 줄로 끝내지 말고, 이유와 조건과 사례를 함께 쓴다.
 - keyPoints의 첫 항목은 coreOutcome이다. 조건부 방침이나 세부 정책은 그 뒤에 한 항목씩만 쓴다.
-- commitments는 모두 followUps 후보다. 소관 조직을 몰라도 unassigned로 넣는다.
+- commitments는 모두 followUps에 넣는다. task와 dept를 그대로 옮기고 하나도 빠뜨리지 말 것. 소관 조직을 몰라도 unassigned로 넣는다.
   제안 한도 5개를 넘으면 중요도가 낮은 것부터 후속 진행에서 빼되, 전체 요약에는 남긴다.
 - kind가 "실행 필요"인 항목의 근거가 되는 합의는 decisions에도 반드시 있어야 한다.
 
@@ -1011,8 +1028,9 @@ JSON 출력 구조 (엄격 준수)
 {
   "analysis": {
     "coreOutcome": "이 회의의 중심 결과 한 문장",
-    "agreements": [{"topic": "안건", "proposal": "누가 무엇을 제안했는지 요지", "response": "이어진 반응 요지 또는 반응 없음", "status": "합의 또는 미정 또는 발표"}],
-    "commitments": [{"speech": "요청, 약속, 실행 필요 발언 요지", "kind": "요청수락 또는 약속 또는 실행 필요 또는 검증 계획", "who": "수행 조직이나 사람 또는 null"}]
+    "topics": [{"topic": "논의된 주제", "points": ["그 주제에서 나온 주장, 이유, 우려, 사례, 조건, 수치, 일정, 이름을 한 줄씩"]}],
+    "agreements": [{"topic": "안건", "proposal": "누가 무엇을 제안했는지 요지", "response": "이어진 반응 요지 또는 반응 없음", "status": "합의 또는 미정 또는 발표", "needsWork": "이 합의 때문에 새로 만들거나 바꿔야 할 것 또는 null"}],
+    "commitments": [{"speech": "요청, 약속, 실행 필요 발언 요지", "kind": "요청수락 또는 약속 또는 실행 필요 또는 검증 계획", "who": "수행 조직이나 사람 또는 null", "task": "후속 진행에 그대로 쓸 한 문장", "dept": "${ORG.followKeys.concat(['unassigned']).join(' 또는 ')}"}]
   },
   "keyPoints": "핵심 요약. 첫 항목은 coreOutcome. 4~6개 항목, 각 항목 50~90자로 배경·조건·결론 포함. 소주제 들여쓰기 가능. 마크다운 불릿(- ) 형식. 발언에 붙은 '확정 전', '미정' 단서를 유지하고 발언에 없는 목적이나 효과를 덧붙이지 말 것",
   "fullSummary": "전체 내용 요약. 대주제/소주제/세부사항 3단 계층형 리스트. 발화 주체 명시",
@@ -1083,9 +1101,12 @@ ${fuSchema}
     }
     // 분석 메모는 모델이 빠짐없이 훑게 하려는 중간 단계라 화면과 저장 데이터에는 싣지 않는다 (Vercel 로그에만 남긴다)
     if (resultJson.analysis) {
-      try { console.log('analysis:', JSON.stringify(resultJson.analysis).slice(0, 3000)); } catch (e) { /* ignore */ }
+      try { console.log('analysis:', JSON.stringify(resultJson.analysis).slice(0, 6000)); } catch (e) { /* ignore */ }
     }
+    // 분석 메모의 commitments는 followUps에서 빠진 항목을 채우는 데 쓴다
+    const commitments = (resultJson.analysis && Array.isArray(resultJson.analysis.commitments)) ? resultJson.analysis.commitments : [];
     delete resultJson.analysis;
+    if (!resultJson.followUps && commitments.length) resultJson.followUps = {};
     // ── 후속 진행 정리: 확정은 모두 보존, 제안만 개수 제한 ──
     const SUGGEST_LIMIT = 5;
     if (resultJson.followUps) {
@@ -1114,6 +1135,38 @@ ${fuSchema}
           else suggested.push(row);
         });
       });
+      // 분석 메모에는 있는데 followUps에서 빠진 항목은 제안으로 채운다 (모델이 후속 진행을 빠뜨리는 경우 대비)
+      const bigrams = (t) => {
+        const c = String(t || '').replace(/[\s.,!?'"()\[\]~·:;\-]/g, '');
+        const set = new Set();
+        for (let i = 0; i < c.length - 1; i++) set.add(c.slice(i, i + 2));
+        return set;
+      };
+      const dice = (a, b) => {
+        const A = bigrams(a), B = bigrams(b);
+        if (!A.size || !B.size) return 0;
+        let n = 0; A.forEach(g => { if (B.has(g)) n++; });
+        return (2 * n) / (A.size + B.size);
+      };
+      const known = confirmed.concat(suggested).map(r => r.task);
+      let backfilled = 0;
+      commitments.forEach(c => {
+        const task = String((c && c.task) || '').trim();
+        if (!task) return;
+        if (known.some(t => dice(t, task) >= 0.45)) return;
+        const k = String((c && c.dept) || '');
+        suggested.push({
+          dept: bucketOf(DEPTS.includes(k) ? k : 'unassigned'),
+          task,
+          assignee: null,
+          priority: (c && c.kind === '검증 계획') ? 2 : 1,
+          basis: (c && c.kind === '실행 필요') ? 'inferred' : 'stated',
+          evidence: String((c && c.speech) || '').trim()
+        });
+        known.push(task);
+        backfilled++;
+      });
+      if (backfilled) console.log(`followUps 보충: 분석 메모 기준 ${backfilled}건 추가`);
       // 제안만 중요도순으로 상한까지 남긴다 (확정은 몇 개든 보존)
       suggested.sort((a, b) => a.priority - b.priority);
       const keptSuggested = suggested.slice(0, SUGGEST_LIMIT);

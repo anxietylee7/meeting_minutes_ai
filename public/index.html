@@ -202,6 +202,10 @@ body{font-family:'Noto Sans KR','DM Sans',sans-serif;background:var(--bg);color:
 .sug-chk{margin-top:3px;width:14px;height:14px;cursor:pointer;flex-shrink:0;accent-color:var(--accent);}
 .sug-label{flex:1;font-size:12px;color:var(--text2);cursor:pointer;line-height:1.6;}
 .sug-label:hover{color:var(--text);}
+.mt-seg{display:inline-flex;border:1px solid var(--border);border-radius:var(--radius-sm);overflow:hidden;}
+.mt-btn{background:var(--surface2);border:0;padding:5px 14px;font-size:12px;font-family:inherit;color:var(--text2);cursor:pointer;}
+.mt-btn+.mt-btn{border-left:1px solid var(--border);}
+.mt-btn.on{background:var(--accent);color:#fff;font-weight:700;}
 .fu-tag{display:inline-block;padding:0 6px;margin-right:4px;border:1px solid;border-radius:4px;font-size:10px;font-weight:700;vertical-align:1px;}
 
 .auth-screen{position:fixed;inset:0;background:var(--bg);display:flex;align-items:center;justify-content:center;z-index:999;}
@@ -320,7 +324,12 @@ body{font-family:'Noto Sans KR','DM Sans',sans-serif;background:var(--bg);color:
     <div class="content">
       <div class="editor-panel">
         <div class="meta-row">
+          <div class="mt-seg" id="mtSeg" style="margin-bottom:6px;">
+            <button type="button" class="mt-btn on" id="mtWork" onclick="setMType('work')">업무 미팅</button>
+            <button type="button" class="mt-btn" id="mtInternal" onclick="setMType('internal')">내부 미팅</button>
+          </div>
           <input class="meta-input wide" id="mTitle" placeholder="회의 제목" style="flex-basis:100%;margin-bottom:4px;" oninput="updateTitle()">
+          <div id="attWork" style="flex-basis:100%;">
           <div style="display:flex;gap:8px;flex-basis:100%;margin-top:4px;">
             <input class="meta-input" id="mAttPlanning" placeholder="기획실 참석자" style="flex:1;">
             <input class="meta-input" id="mAttDev" placeholder="개발실 참석자" style="flex:1;">
@@ -332,6 +341,17 @@ body{font-family:'Noto Sans KR','DM Sans',sans-serif;background:var(--bg);color:
           <div style="display:flex;gap:8px;flex-basis:100%;margin-top:4px;">
             <input class="meta-input" id="mAttGraphic" placeholder="그래픽실 참석자" style="flex:1;">
             <input class="meta-input" id="mAttEtc" placeholder="" style="flex:1;">
+          </div>
+          </div>
+          <div id="attInternal" style="flex-basis:100%;display:none;">
+          <div style="display:flex;gap:8px;flex-basis:100%;margin-top:4px;">
+            <input class="meta-input" id="mAttPlatform" placeholder="AI플랫폼개발팀 참석자" style="flex:1;">
+            <input class="meta-input" id="mAttBehavior" placeholder="행동AI팀 참석자" style="flex:1;">
+          </div>
+          <div style="display:flex;gap:8px;flex-basis:100%;margin-top:4px;">
+            <input class="meta-input" id="mAttGeneration" placeholder="생성AI팀 참석자" style="flex:1;">
+            <input class="meta-input" id="mAttEtcInt" placeholder="" style="flex:1;">
+          </div>
           </div>
           <div style="display:flex;gap:8px;flex-basis:100%;margin-top:4px;">
             <input class="meta-input" id="mLink1" placeholder="참고 링크 1" style="flex:1;">
@@ -443,16 +463,52 @@ if(!localStorage.getItem('sg_ms_version_4')){
   localStorage.setItem('sg_ms_version_4','true');
 }
 
-let S={curId:null,tpl:'general',meetings:JSON.parse(localStorage.getItem('sg_meetings')||'[]'),dict:[],ms:JSON.parse(localStorage.getItem('sg_ms')||'[]'),result:null,fuEdit:false,fuUndo:null};
+let S={curId:null,tpl:'general',mtype:'work',meetings:JSON.parse(localStorage.getItem('sg_meetings')||'[]'),dict:[],ms:JSON.parse(localStorage.getItem('sg_ms')||'[]'),result:null,fuEdit:false,fuUndo:null};
 
 /* ═══ 후속 진행 수정 ═══ */
-const FU_DEPTS=[
-  {key:'planning',label:'기획실',color:'#6B42B4'},
-  {key:'development',label:'개발실',color:'#2A78BE'},
-  {key:'management',label:'개발관리실',color:'#C85A18'},
-  {key:'ai',label:'AI센터',color:'#2A9E6F'},
-  {key:'graphic',label:'그래픽실',color:'#D946A8'},
-];
+// 회의 유형별 담당 조직: work = 업무 미팅(스튜디오+센터), internal = 센터 내부 미팅
+const FU_UNASSIGNED={key:'unassigned',label:'담당 미정',color:'#8A8F98'};
+const FU_BY_TYPE={
+  work:[
+    {key:'planning',label:'기획실',color:'#6B42B4'},
+    {key:'development',label:'개발실',color:'#2A78BE'},
+    {key:'management',label:'개발관리실',color:'#C85A18'},
+    {key:'ai',label:'AI센터',color:'#2A9E6F'},
+    {key:'graphic',label:'그래픽실',color:'#D946A8'},
+    FU_UNASSIGNED
+  ],
+  internal:[
+    {key:'platform',label:'AI플랫폼개발팀',color:'#2A9E6F'},
+    {key:'behavior',label:'행동AI팀',color:'#C85A18'},
+    {key:'generation',label:'생성AI팀',color:'#6B42B4'},
+    FU_UNASSIGNED
+  ]
+};
+// 결과(r)에 저장된 유형을 우선 쓰고, 옛 회의록처럼 없으면 업무 미팅으로 본다
+function fuDepts(r){const t=(r&&r.meetingType)||'work';return FU_BY_TYPE[t]||FU_BY_TYPE.work;}
+// 참석자 입력칸: 유형별 [참석자 키, 입력칸 id]
+const ATT_FIELDS={
+  work:[['planning','mAttPlanning'],['dev','mAttDev'],['mgmt','mAttMgmt'],['ai','mAttAi'],['graphic','mAttGraphic'],['etc','mAttEtc']],
+  internal:[['platform','mAttPlatform'],['behavior','mAttBehavior'],['generation','mAttGeneration'],['etc','mAttEtcInt']]
+};
+function readAttendees(){
+  const o={};
+  (ATT_FIELDS[S.mtype]||ATT_FIELDS.work).forEach(([k,id])=>{o[k]=document.getElementById(id).value.trim();});
+  return o;
+}
+function fillAttendees(atts,type){
+  const a=(atts&&typeof atts==='object')?atts:{};
+  Object.keys(ATT_FIELDS).forEach(t=>ATT_FIELDS[t].forEach(([k,id])=>{
+    document.getElementById(id).value=(t===type&&a[k])?a[k]:'';
+  }));
+}
+function setMType(t){
+  S.mtype=(t==='internal')?'internal':'work';
+  document.getElementById('mtWork').classList.toggle('on',S.mtype==='work');
+  document.getElementById('mtInternal').classList.toggle('on',S.mtype==='internal');
+  document.getElementById('attWork').style.display=S.mtype==='work'?'':'none';
+  document.getElementById('attInternal').style.display=S.mtype==='internal'?'':'none';
+}
 // input value 속성에 안전하게 넣기 위한 이스케이프
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 // Confluence/화면 공용 인라인 서식 변환
@@ -513,7 +569,7 @@ function sugAdopt(){
   if(sugChecked.size===0){showToast('추가할 항목을 체크해주세요');return;}
   const picked=[...sugChecked].sort((a,b)=>a-b).map(i=>sug[i]).filter(Boolean);
   picked.forEach(x=>{
-    const list=fuList(x.dept||'planning');
+    const list=fuList(x.dept||fuDepts(S.result)[0].key);
     if(list)list.push({task:x.task||'',assignee:x.assignee||''});
   });
   // 채택된 항목은 제안 목록에서 제거
@@ -748,7 +804,7 @@ function renderList(){
       g.items.forEach(m=>{
         const el=document.createElement('div');
         el.className='meeting-item'+(m.id===S.curId?' active':'');
-        el.innerHTML=`<div class="meeting-item-title">${m.title||'제목 없음'}</div>`;
+        el.innerHTML=`<div class="meeting-item-title">${m.meetingType==='internal'?'<span class="fu-tag" style="color:#8A8F98;border-color:#8A8F9855;">내부</span>':''}${m.title||'제목 없음'}</div>`;
         el.onclick=()=>loadMeeting(m.id);
         wrap.appendChild(el);
       });
@@ -757,11 +813,11 @@ function renderList(){
   });
 }
 
-function newMeeting(){S.curId=null;S.result=null;S.fuEdit=false;S.fuUndo=null;sugChecked.clear();document.getElementById('mTitle').value='';document.getElementById('mDate').value=new Date().toISOString().split('T')[0];document.getElementById('mTime').value='';document.getElementById('mLocation').value='';document.getElementById('mAttPlanning').value='';document.getElementById('mAttDev').value='';document.getElementById('mAttMgmt').value='';document.getElementById('mAttAi').value='';document.getElementById('mAttGraphic').value='';document.getElementById('mAttEtc').value='';document.getElementById('mLink1').value='';document.getElementById('mLink2').value='';document.getElementById('mLink3').value='';document.getElementById('rawInput').value='';document.getElementById('transcriptInput').value='';document.getElementById('mKeySpeaker').value='';document.getElementById('topbarTitle').textContent='새 회의록';S.tpl='general';updateCount();showEmpty();renderList();}
+function newMeeting(){S.curId=null;S.result=null;S.fuEdit=false;S.fuUndo=null;sugChecked.clear();document.getElementById('mTitle').value='';document.getElementById('mDate').value=new Date().toISOString().split('T')[0];document.getElementById('mTime').value='';document.getElementById('mLocation').value='';fillAttendees(null,'');document.getElementById('mLink1').value='';document.getElementById('mLink2').value='';document.getElementById('mLink3').value='';document.getElementById('rawInput').value='';document.getElementById('transcriptInput').value='';document.getElementById('mKeySpeaker').value='';document.getElementById('topbarTitle').textContent='새 회의록';S.tpl='general';updateCount();showEmpty();renderList();}
 
-function loadMeeting(id){const m=S.meetings.find(x=>x.id===id);if(!m)return;S.curId=id;S.result=m.result;S.fuEdit=false;S.fuUndo=null;sugChecked.clear();document.getElementById('mTitle').value=m.title||'';document.getElementById('mDate').value=m.date||'';document.getElementById('mTime').value=m.time||'';document.getElementById('mLocation').value=m.location||'';const atts=m.attendees||{};document.getElementById('mAttPlanning').value=atts.planning||'';document.getElementById('mAttDev').value=atts.dev||'';document.getElementById('mAttMgmt').value=atts.mgmt||'';document.getElementById('mAttAi').value=atts.ai||'';document.getElementById('mAttGraphic').value=atts.graphic||'';document.getElementById('mAttEtc').value=atts.etc||'';document.getElementById('mLink1').value=m.links&&m.links[0]?m.links[0]:'';document.getElementById('mLink2').value=m.links&&m.links[1]?m.links[1]:'';document.getElementById('mLink3').value=m.links&&m.links[2]?m.links[2]:'';document.getElementById('rawInput').value=m.raw||'';document.getElementById('transcriptInput').value=m.transcript||'';document.getElementById('mKeySpeaker').value=m.keySpeaker||'';document.getElementById('topbarTitle').textContent=m.title||'제목 없음';S.tpl=m.template||'general';updateCount();if(m.result)renderResult(m.result);renderList();}
+function loadMeeting(id){const m=S.meetings.find(x=>x.id===id);if(!m)return;S.curId=id;S.result=m.result;S.fuEdit=false;S.fuUndo=null;sugChecked.clear();document.getElementById('mTitle').value=m.title||'';document.getElementById('mDate').value=m.date||'';document.getElementById('mTime').value=m.time||'';document.getElementById('mLocation').value=m.location||'';const mt=m.meetingType||(m.result&&m.result.meetingType)||'work';setMType(mt);fillAttendees(m.attendees,S.mtype);document.getElementById('mLink1').value=m.links&&m.links[0]?m.links[0]:'';document.getElementById('mLink2').value=m.links&&m.links[1]?m.links[1]:'';document.getElementById('mLink3').value=m.links&&m.links[2]?m.links[2]:'';document.getElementById('rawInput').value=m.raw||'';document.getElementById('transcriptInput').value=m.transcript||'';document.getElementById('mKeySpeaker').value=m.keySpeaker||'';document.getElementById('topbarTitle').textContent=m.title||'제목 없음';S.tpl=m.template||'general';updateCount();if(m.result)renderResult(m.result);renderList();}
 
-function saveMeeting(){if(!S.result)return;fuPrune();const title=document.getElementById('mTitle').value.trim()||'제목 없음';const date=document.getElementById('mDate').value;const time=document.getElementById('mTime').value;const loc=document.getElementById('mLocation').value;const attendees={planning:document.getElementById('mAttPlanning').value.trim(),dev:document.getElementById('mAttDev').value.trim(),mgmt:document.getElementById('mAttMgmt').value.trim(),ai:document.getElementById('mAttAi').value.trim(),graphic:document.getElementById('mAttGraphic').value.trim(),etc:document.getElementById('mAttEtc').value.trim()};const l1=document.getElementById('mLink1').value.trim();const l2=document.getElementById('mLink2').value.trim();const l3=document.getElementById('mLink3').value.trim();const links=[l1,l2,l3].filter(Boolean);const raw=document.getElementById('rawInput').value.trim(),transcript=document.getElementById('transcriptInput').value.trim(),keySpeaker=document.getElementById('mKeySpeaker').value.trim();let meeting;if(S.curId){const i=S.meetings.findIndex(m=>m.id===S.curId);if(i!==-1){S.meetings[i]={...S.meetings[i],title,date,time,location:loc,attendees,links,raw,transcript,keySpeaker,template:S.tpl,result:S.result};meeting=S.meetings[i];}}else{const id=Date.now().toString();S.curId=id;meeting={id,title,date,time,location:loc,attendees,links,raw,transcript,keySpeaker,template:S.tpl,result:S.result};S.meetings.push(meeting);}saveMeetings();renderList();document.getElementById('topbarTitle').textContent=title;syncToCloud(meeting);showToast('💾 저장되었습니다');}
+function saveMeeting(){if(!S.result)return;fuPrune();const title=document.getElementById('mTitle').value.trim()||'제목 없음';const date=document.getElementById('mDate').value;const time=document.getElementById('mTime').value;const loc=document.getElementById('mLocation').value;const meetingType=S.result.meetingType||S.mtype;const attendees=(meetingType!==S.mtype)?(S.result.attendees||{}):readAttendees();const l1=document.getElementById('mLink1').value.trim();const l2=document.getElementById('mLink2').value.trim();const l3=document.getElementById('mLink3').value.trim();const links=[l1,l2,l3].filter(Boolean);const raw=document.getElementById('rawInput').value.trim(),transcript=document.getElementById('transcriptInput').value.trim(),keySpeaker=document.getElementById('mKeySpeaker').value.trim();let meeting;if(S.curId){const i=S.meetings.findIndex(m=>m.id===S.curId);if(i!==-1){S.meetings[i]={...S.meetings[i],title,date,time,location:loc,attendees,links,raw,transcript,keySpeaker,template:S.tpl,meetingType,result:S.result};meeting=S.meetings[i];}}else{const id=Date.now().toString();S.curId=id;meeting={id,title,date,time,location:loc,attendees,links,raw,transcript,keySpeaker,template:S.tpl,meetingType,result:S.result};S.meetings.push(meeting);}saveMeetings();renderList();document.getElementById('topbarTitle').textContent=title;syncToCloud(meeting);showToast('💾 저장되었습니다');}
 
 function deleteMeeting(){
   if(!S.curId){showToast('삭제할 회의록이 없습니다');return;}
@@ -807,22 +863,22 @@ function handleTranscriptFile(e){
 }
 function clearTranscript(){document.getElementById('transcriptInput').value='';updateCount();}
 
-function formatAttendees(atts,isHtml=true){if(!atts)return'-';if(typeof atts==='string')return atts;let r=[];if(atts.planning)r.push((isHtml?'<strong>기획실:</strong> ':'기획실: ')+atts.planning);if(atts.dev)r.push((isHtml?'<strong>개발실:</strong> ':'개발실: ')+atts.dev);if(atts.mgmt)r.push((isHtml?'<strong>개발관리실:</strong> ':'개발관리실: ')+atts.mgmt);if(atts.ai)r.push((isHtml?'<strong>AI센터:</strong> ':'AI센터: ')+atts.ai);if(atts.graphic)r.push((isHtml?'<strong>그래픽실:</strong> ':'그래픽실: ')+atts.graphic);if(atts.etc)r.push(atts.etc);return r.length>0?r.join(isHtml?'<br>':'\n'):'-';}
+function formatAttendees(atts,isHtml=true){if(!atts)return'-';if(typeof atts==='string')return atts;let r=[];if(atts.planning)r.push((isHtml?'<strong>기획실:</strong> ':'기획실: ')+atts.planning);if(atts.dev)r.push((isHtml?'<strong>개발실:</strong> ':'개발실: ')+atts.dev);if(atts.mgmt)r.push((isHtml?'<strong>개발관리실:</strong> ':'개발관리실: ')+atts.mgmt);if(atts.ai)r.push((isHtml?'<strong>AI센터:</strong> ':'AI센터: ')+atts.ai);if(atts.graphic)r.push((isHtml?'<strong>그래픽실:</strong> ':'그래픽실: ')+atts.graphic);if(atts.platform)r.push((isHtml?'<strong>AI플랫폼개발팀:</strong> ':'AI플랫폼개발팀: ')+atts.platform);if(atts.behavior)r.push((isHtml?'<strong>행동AI팀:</strong> ':'행동AI팀: ')+atts.behavior);if(atts.generation)r.push((isHtml?'<strong>생성AI팀:</strong> ':'생성AI팀: ')+atts.generation);if(atts.etc)r.push(atts.etc);return r.length>0?r.join(isHtml?'<br>':'\n'):'-';}
 
 async function generate(){
   const raw=document.getElementById('rawInput').value.trim();
   const transcript=document.getElementById('transcriptInput').value.trim();
   if(!raw&&!transcript){showToast('회의 내용 또는 녹음본 전사를 입력해주세요');return;}
   const date=document.getElementById('mDate').value;const time=document.getElementById('mTime').value;const loc=document.getElementById('mLocation').value;
-  const attendees={planning:document.getElementById('mAttPlanning').value.trim(),dev:document.getElementById('mAttDev').value.trim(),mgmt:document.getElementById('mAttMgmt').value.trim(),ai:document.getElementById('mAttAi').value.trim(),graphic:document.getElementById('mAttGraphic').value.trim(),etc:document.getElementById('mAttEtc').value.trim()};
+  const attendees=readAttendees();
   const l1=document.getElementById('mLink1').value.trim();const l2=document.getElementById('mLink2').value.trim();const l3=document.getElementById('mLink3').value.trim();const links=[l1,l2,l3].filter(Boolean);
   document.getElementById('genBtn').disabled=true;document.getElementById('genBtn').textContent='생성 중...';document.getElementById('saveBtn').disabled=true;document.getElementById('statusDot').classList.remove('active');
   document.getElementById('resultBody').innerHTML=`<div class="loading-state"><div class="spinner"></div><div class="loading-text">AI가 회의 내용 분석 중...</div></div>`;
   try{
-    const response=await fetch('/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rawText:raw,transcript:transcript,title:document.getElementById('mTitle').value.trim(),keySpeaker:document.getElementById('mKeySpeaker').value.trim(),template:S.tpl,dict:S.dict,links:links,attendees:attendees})});
+    const response=await fetch('/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rawText:raw,transcript:transcript,title:document.getElementById('mTitle').value.trim(),keySpeaker:document.getElementById('mKeySpeaker').value.trim(),template:S.tpl,meetingType:S.mtype,dict:S.dict,links:links,attendees:attendees})});
     const aiData=await response.json();if(!response.ok)throw new Error(aiData.error||'API 호출 실패');
     S.fuEdit=false;S.fuUndo=null;const refTitles=Array.isArray(aiData._refDocs)?aiData._refDocs:[];delete aiData._refDocs;
-    S.result={...aiData,date,time,location:loc,attendees,links,template:S.tpl,raw,transcript};
+    S.result={...aiData,date,time,location:loc,attendees,links,template:S.tpl,meetingType:S.mtype,raw,transcript};
     if(refTitles.length>0)S.result.refDocs=refTitles;
     renderResult(S.result);document.getElementById('statusDot').classList.add('active');document.getElementById('saveBtn').disabled=false;showToast(refTitles.length>0?`✦ 회의록 생성 완료 · 참고 문서 ${refTitles.length}건 반영`:'✦ 회의록이 생성되었습니다');
   }catch(err){console.error(err);showToast('❌ 생성 실패: '+err.message);showEmpty();}
@@ -867,7 +923,7 @@ function renderResult(r){
     const hasDec=!!(r.decisions&&r.decisions.length);
     // 부서 구분 없이 전체 후속 항목을 한 묶음으로 모은다 (부서는 각 항목의 태그로만 표시)
     const flat=[];
-    FU_DEPTS.forEach(dept=>{(r.followUps&&r.followUps[dept.key]||[]).forEach((a,i)=>flat.push({dept,i,a}));});
+    fuDepts(r).forEach(dept=>{(r.followUps&&r.followUps[dept.key]||[]).forEach((a,i)=>flat.push({dept,i,a}));});
     if(hasDec||flat.length>0||ed){
       h+=`<div class="result-section"><div style="display:flex;align-items:center;gap:10px;"><div class="result-section-title" style="flex:1;min-width:0;">✅ 결정사항 &amp; 후속 진행</div>${ed&&S.fuUndo?`<button class="fu-undo" onclick="fuUndo()">↩ 삭제 되돌리기</button>`:''}<button class="fu-edit-btn${ed?' on':''}" onclick="toggleFuEdit()" style="flex-shrink:0;">${ed?'✓ 완료':'✏️ 수정'}</button></div>`;
       if(ed)h+=`<div class="fu-hint">드롭다운에서 담당 조직을 지정할 수 있습니다. 수정 후 아래 <strong>저장</strong> 버튼을 눌러주세요.</div>`;
@@ -885,14 +941,14 @@ function renderResult(r){
             const task=a.task||(typeof a==='string'?a:'');const assignee=a.assignee||'';
             h+=`<div class="fu-row">`;
             h+=`<select class="fu-sel" onchange="fuMove('${dept.key}',${i},this.value)">`;
-            FU_DEPTS.forEach(d=>{h+=`<option value="${d.key}"${d.key===dept.key?' selected':''}>${d.label}</option>`;});
+            fuDepts(r).forEach(d=>{h+=`<option value="${d.key}"${d.key===dept.key?' selected':''}>${d.label}</option>`;});
             h+=`</select>`;
             h+=`<input class="fu-task" value="${esc(task)}" placeholder="할 일" onchange="fuSet('${dept.key}',${i},'task',this.value)">`;
             h+=`<input class="fu-assignee" value="${esc(assignee)}" placeholder="담당자" onchange="fuSet('${dept.key}',${i},'assignee',this.value)">`;
             h+=`<button class="fu-del" onclick="fuDel('${dept.key}',${i})" title="이 항목 삭제">삭제</button>`;
             h+=`</div>`;
           });
-          h+=`<button class="fu-add" onclick="fuAdd('${FU_DEPTS[0].key}')">+ 항목 추가</button>`;
+          h+=`<button class="fu-add" onclick="fuAdd('${fuDepts(r)[0].key}')">+ 항목 추가</button>`;
         }else{
           h+=`<ul>`;
           flat.forEach(({dept,a})=>{
@@ -908,7 +964,7 @@ function renderResult(r){
         h+=`<hr class="dc-divider">`;
         h+=`<div class="dc-label" style="display:flex;align-items:center;gap:6px;">💡 AI 제안 <span style="font-weight:500;color:var(--text3);font-size:10px;">체크한 항목만 후속 진행에 추가됩니다</span></div>`;
         sug.forEach((x,i)=>{
-          const d=FU_DEPTS.find(dd=>dd.key===x.dept)||FU_DEPTS[0];
+          const d=fuDepts(r).find(dd=>dd.key===x.dept)||fuDepts(r)[0];
           h+=`<div class="sug-row">`;
           h+=`<input type="checkbox" class="sug-chk" id="sug${i}" onchange="sugToggle(${i})">`;
           h+=`<label for="sug${i}" class="sug-label"><span class="fu-tag" style="color:${d.color};border-color:${d.color}55;">${d.label}</span> ${fmtInline(x.task||'')}${x.assignee?` <span style="font-size:10px;font-weight:600;color:${d.color};">(${x.assignee})</span>`:''}${x.evidence?`<br><span style="font-size:10px;color:var(--text3);">${x.basis==='stated'?'발언 근거':'AI 추정'}: ${esc(x.evidence)}</span>`:''}</label>`;
@@ -937,10 +993,13 @@ async function copyResult(){
   if(atts.mgmt)attParts.push(`<strong>개발관리실</strong> ${atts.mgmt}`);
   if(atts.ai)attParts.push(`<strong>AI센터</strong> ${atts.ai}`);
   if(atts.graphic)attParts.push(`<strong>그래픽실</strong> ${atts.graphic}`);
+  if(atts.platform)attParts.push(`<strong>AI플랫폼개발팀</strong> ${atts.platform}`);
+  if(atts.behavior)attParts.push(`<strong>행동AI팀</strong> ${atts.behavior}`);
+  if(atts.generation)attParts.push(`<strong>생성AI팀</strong> ${atts.generation}`);
   if(atts.etc)attParts.push(atts.etc);
   const attRows=attParts.length>0;
   const attCell=attParts.length>0?`<ul>${attParts.map(x=>`<li><p style="font-size: 12px">${x}</p></li>`).join('')}</ul>`:'';
-  const deptMap={planning:{label:'기획실',color:'#6B42B4',bg:'#f3eef9'},development:{label:'개발실',color:'#2A78BE',bg:'#edf4fb'},management:{label:'개발관리실',color:'#C85A18',bg:'#fdf0e8'},ai:{label:'AI센터',color:'#2A9E6F',bg:'#ecf8f3'},graphic:{label:'그래픽실',color:'#D946A8',bg:'#fbe9f3'}};
+  const deptMap={};fuDepts(r).forEach(d=>{deptMap[d.key]={label:d.key==='unassigned'?'':d.label,color:d.color};});
   // ── Confluence 서식: 12px 본문 / 분홍 형광펜 섹션 제목 / 대표님 발언 파란 볼드 ──
   const P='<p style="font-size: 12px">';
   const SEC=t=>`${P}<strong><span style="background-color: #fdd0ec">${t}</span></strong></p>`;
@@ -962,7 +1021,7 @@ async function copyResult(){
         const task=a.task||(typeof a==='string'?a:'');
         if(!String(task).trim())return;
         const assignee=a.assignee||'';
-        fuLis+=`<li>${P}<strong>[${deptMap[key].label}]</strong> ${fmtInline(task)}${assignee?` <em>(${assignee})</em>`:''}</p></li>`;
+        fuLis+=`<li>${P}${deptMap[key].label?`<strong>[${deptMap[key].label}]</strong> `:''}${fmtInline(task)}${assignee?` <em>(${assignee})</em>`:''}</p></li>`;
       });
     });
     if(hasDec||fuLis){
@@ -977,7 +1036,7 @@ async function copyResult(){
   if(etcStr)html+=`${SEC('💬 기타')}${P}${etcStr.replace(/\n/g,'<br>')}</p>`;
   html+=`<hr>${P}<em>Generated by SMILEGATE MEETING AI · ${new Date().toLocaleDateString('ko-KR')}</em></p>`;
 
-  let plain=`# [${t?.label||'회의'}] ${title}\n날짜: ${dateTime} | 장소: ${r.location||'-'}\n`;plain+=`\n참석자:\n${formatAttendees(r.attendees,false)}\n`;if(r.links&&r.links.length>0)plain+=`\n참고 링크:\n${r.links.map(l=>'- '+l).join('\n')}\n`;plain+='\n';if(kpStr)plain+=`## 핵심 요약\n${kpStr}\n\n`;if(r.decisions?.length||r.followUps){plain+=`## 결정사항 & 후속 진행\n`;if(r.decisions?.length)plain+=`[결정사항]\n${r.decisions.map((d,i)=>`${i+1}. ${d}`).join('\n')}\n\n`;let ptFu='';Object.keys(deptMap).forEach(key=>{(r.followUps&&r.followUps[key]||[]).forEach(a=>{const task=a.task||(typeof a==='string'?a:'');if(!String(task).trim())return;const assignee=a.assignee?` (담당: ${a.assignee})`:'';ptFu+=`- [${deptMap[key].label}] ${task}${assignee}\n`;});});if(ptFu)plain+=`[후속 진행]\n${ptFu}`;plain+='\n';}if(fsStr)plain+=`## 전체 내용 요약\n${fsStr}\n\n`;if(r.issues?.length)plain+=`## ${S.tpl==='plan'?'이슈/리스크 및 고려사항':'이슈/리스크'}\n${r.issues.map(i=>'- '+i).join('\n')}\n\n`;if(etcStr)plain+=`## 기타\n${etcStr}\n`;
+  let plain=`# [${t?.label||'회의'}] ${title}\n날짜: ${dateTime} | 장소: ${r.location||'-'}\n`;plain+=`\n참석자:\n${formatAttendees(r.attendees,false)}\n`;if(r.links&&r.links.length>0)plain+=`\n참고 링크:\n${r.links.map(l=>'- '+l).join('\n')}\n`;plain+='\n';if(kpStr)plain+=`## 핵심 요약\n${kpStr}\n\n`;if(r.decisions?.length||r.followUps){plain+=`## 결정사항 & 후속 진행\n`;if(r.decisions?.length)plain+=`[결정사항]\n${r.decisions.map((d,i)=>`${i+1}. ${d}`).join('\n')}\n\n`;let ptFu='';Object.keys(deptMap).forEach(key=>{(r.followUps&&r.followUps[key]||[]).forEach(a=>{const task=a.task||(typeof a==='string'?a:'');if(!String(task).trim())return;const assignee=a.assignee?` (담당: ${a.assignee})`:'';ptFu+=`- ${deptMap[key].label?`[${deptMap[key].label}] `:''}${task}${assignee}\n`;});});if(ptFu)plain+=`[후속 진행]\n${ptFu}`;plain+='\n';}if(fsStr)plain+=`## 전체 내용 요약\n${fsStr}\n\n`;if(r.issues?.length)plain+=`## ${S.tpl==='plan'?'이슈/리스크 및 고려사항':'이슈/리스크'}\n${r.issues.map(i=>'- '+i).join('\n')}\n\n`;if(etcStr)plain+=`## 기타\n${etcStr}\n`;
   try{const ci=new ClipboardItem({'text/plain':new Blob([plain],{type:'text/plain'}),'text/html':new Blob([html],{type:'text/html'})});await navigator.clipboard.write([ci]);showToast('📋 Confluence 위키용 서식으로 복사되었습니다');}catch(err){navigator.clipboard.writeText(plain).then(()=>showToast('📋 텍스트로 복사되었습니다'));}
 }
 // 마크다운 불릿 → Confluence용 중첩 리스트

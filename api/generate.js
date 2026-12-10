@@ -527,7 +527,7 @@ ${refDocs.map((d,i)=>`── 참고 문서 ${i+1}: ${d.title} ──\n${d.text}`
         'Authorization': `Bearer ${process.env.OPENAI_API_KEY}`
       },
       body: JSON.stringify({
-        model: 'gpt-5.6-luna',
+        model: 'gpt-6-luna',
         // GPT-5 계열 주의사항:
         // 1) max_tokens 대신 max_completion_tokens 사용 (max_tokens는 400 에러)
         // 2) temperature 미지원 (1 외의 값은 400 에러) → 아예 보내지 않음.
@@ -940,13 +940,50 @@ ${deptAssignRules}
 - 해당 사항이 없으면 빈 배열 [] 반환
 
 ══════════════════════════════════════
+분석 단계 (analysis) — 가장 먼저 채울 것 (매우 중요)
+══════════════════════════════════════
+
+JSON의 맨 앞 "analysis"를 먼저 채우고, 그 결과를 근거로 decisions, followUps, keyPoints, fullSummary를 쓴다.
+analysis는 사용자에게 보이지 않는 작업 메모다. 짧게 쓰되, 전사를 처음부터 끝까지 훑어서 빠뜨리지 말 것.
+
+1. coreOutcome: 이 회의의 중심 결과를 한 문장으로 쓴다.
+   - 이 회의 때문에 새로 만들거나 바꾸기로 한 것(산출물, 구조, 방식)을 우선한다.
+   - "문제가 생기면 그때 ~" 같은 조건부 방침이나 가능성 논의는 중심 결과가 아니다.
+2. agreements: 논의된 안건을 빠짐없이 나열한다. (최대 12개)
+   - topic: 안건
+   - proposal: 누가(화자) 무엇을 제안하거나 정리했는지 요지
+   - response: 이어진 반응 요지. "네 맞아요", 요약해서 되묻기, 지지, 이의, 반응 없음 등. 반응이 몇 줄 뒤에 있어도 찾아서 쓴다.
+   - status: "합의", "미정", "발표" 중 하나
+     · 합의: 제안 뒤에 수락, 지지, 재확인이 있고 이의가 없음 (위 "합의 근거 규칙" ①~④). 조건부 방침도 포함
+     · 미정: 의견이 갈리거나, 질문에 답이 없거나, 구현 위치처럼 쟁점이 남음
+     · 발표: 한 사람이 설명만 했고 수락 신호가 없음
+3. commitments: 후속 진행의 근거가 되는 발언을 빠짐없이 나열한다. (최대 10개)
+   - speech: 발언 요지
+   - kind: "요청수락"(부탁하고 상대가 받아들임), "약속"(화자가 하겠다고 함), "실행 필요"(합의된 결정을 하려면 새로 만들거나 확인해야 하는 것), "검증 계획" 중 하나
+   - who: 수행 조직이나 사람. 모르면 null
+
+analysis를 쓴 다음에 지킬 규칙:
+- agreements 중 status가 "합의"인 안건은 빠짐없이 decisions에 쓴다. (일정 공유와 사실 보고는 제외)
+  decisions의 첫 번째는 coreOutcome에 해당하는 합의로 하고, 나머지는 중요한 순서로 쓴다.
+- status가 "미정"인 안건만 fullSummary에 "(결론 미정)"으로 쓴다. "합의"인 안건을 미정으로 쓰지 말 것.
+- keyPoints의 첫 항목은 coreOutcome이다. 조건부 방침이나 세부 정책은 그 뒤에 한 항목씩만 쓴다.
+- commitments는 모두 followUps 후보다. 소관 조직을 몰라도 unassigned로 넣는다.
+  제안 한도 5개를 넘으면 중요도가 낮은 것부터 후속 진행에서 빼되, 전체 요약에는 남긴다.
+- kind가 "실행 필요"인 항목의 근거가 되는 합의는 decisions에도 반드시 있어야 한다.
+
+══════════════════════════════════════
 JSON 출력 구조 (엄격 준수)
 ══════════════════════════════════════
 
 반드시 아래 JSON 형식으로만 응답하세요 (마크다운 코드블록 없이 순수 JSON):
 
 {
-  "keyPoints": "핵심 요약. 4~6개 항목, 각 항목 50~90자로 배경·조건·결론 포함. 소주제 들여쓰기 가능. 마크다운 불릿(- ) 형식. 발언에 붙은 '확정 전', '미정' 단서를 유지하고 발언에 없는 목적이나 효과를 덧붙이지 말 것",
+  "analysis": {
+    "coreOutcome": "이 회의의 중심 결과 한 문장",
+    "agreements": [{"topic": "안건", "proposal": "누가 무엇을 제안했는지 요지", "response": "이어진 반응 요지 또는 반응 없음", "status": "합의 또는 미정 또는 발표"}],
+    "commitments": [{"speech": "요청, 약속, 실행 필요 발언 요지", "kind": "요청수락 또는 약속 또는 실행 필요 또는 검증 계획", "who": "수행 조직이나 사람 또는 null"}]
+  },
+  "keyPoints": "핵심 요약. 첫 항목은 coreOutcome. 4~6개 항목, 각 항목 50~90자로 배경·조건·결론 포함. 소주제 들여쓰기 가능. 마크다운 불릿(- ) 형식. 발언에 붙은 '확정 전', '미정' 단서를 유지하고 발언에 없는 목적이나 효과를 덧붙이지 말 것",
   "fullSummary": "전체 내용 요약. 대주제/소주제/세부사항 3단 계층형 리스트. 발화 주체 명시",
   "decisions": ["합의가 확인된 것만. '~완료'는 넣지 말 것. 개수 목표 없음, 최대 7개. 없으면 빈 배열"],
   "decisionEvidence": ["decisions와 같은 순서, 같은 개수. 각 결정의 근거가 된 제안과 수락 발언의 요지를 한 줄로 (예: '기획 제안 → AI센터 수락')"],
@@ -1013,6 +1050,11 @@ ${fuSchema}
       console.error("JSON parse failed. raw:", cleaned.slice(0, 500));
       return res.status(502).json({ error: 'AI 응답을 JSON으로 해석하지 못했습니다. 다시 시도해주세요.' });
     }
+    // 분석 메모는 모델이 빠짐없이 훑게 하려는 중간 단계라 화면과 저장 데이터에는 싣지 않는다 (Vercel 로그에만 남긴다)
+    if (resultJson.analysis) {
+      try { console.log('analysis:', JSON.stringify(resultJson.analysis).slice(0, 3000)); } catch (e) { /* ignore */ }
+    }
+    delete resultJson.analysis;
     // ── 후속 진행 정리: 확정은 모두 보존, 제안만 개수 제한 ──
     const SUGGEST_LIMIT = 5;
     if (resultJson.followUps) {

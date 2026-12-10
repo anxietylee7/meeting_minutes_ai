@@ -262,6 +262,42 @@ ${refDocs.map((d,i)=>`── 참고 문서 ${i+1}: ${d.title} ──\n${d.text}`
     });
   }
 
+  // 참석 조직과 참석자 — 담당 배정의 근거로만 사용 (기존에는 받기만 하고 프롬프트에 쓰지 않았음)
+  const ATT_LABELS = { planning: '기획실', dev: '개발실', mgmt: '개발관리실', ai: 'AI센터', graphic: '그래픽실', etc: '기타' };
+  let attPrompt = '';
+  if (typeof attendees === 'string' && attendees.trim()) {
+    attPrompt = `\n[참석자]\n${attendees.trim()}\n`;
+  } else if (attendees && typeof attendees === 'object') {
+    const attLines = Object.keys(ATT_LABELS)
+      .filter(k => attendees[k] && String(attendees[k]).trim())
+      .map(k => `- ${ATT_LABELS[k]}: ${String(attendees[k]).trim()}`);
+    if (attLines.length > 0) {
+      attPrompt = `\n[참석 조직과 참석자]\n${attLines.join('\n')}\n` +
+        `※ 후속 진행의 담당 조직·담당자는 발언 근거가 있을 때만 정할 것. ` +
+        `참석하지 않은 조직은 발언에서 그 조직에 요청·전달하겠다고 직접 언급된 경우에만 담당으로 배정한다.\n`;
+    }
+  }
+
+  // 전사(STT) 해석 주의사항 — 결정사항·후속 진행 판단의 오류를 줄이기 위한 규칙
+  let txGuardPrompt = '';
+  if (hasTx) {
+    txGuardPrompt = `
+══════════════════════════════════════
+전사 해석 시 주의사항 (결정사항·후속 진행 판단에 특히 중요)
+══════════════════════════════════════
+- 전사의 화자 라벨("화자 1", "화자 2")은 자동 분리 결과라 부정확하다.
+  같은 사람이 여러 라벨로 나뉘거나, 서로 다른 사람이 한 라벨로 합쳐질 수 있다.
+  라벨 번호만으로 담당 조직·담당자를 정하지 말고, 발언 내용(호칭, 조직명, 업무 성격)으로 판단할 것.
+- 물음표가 있거나 "~할 건가요?", "~인가요?" 형태의 질문 발화는 결론이 아니다.
+  질문 뒤에 명확한 답이 이어질 때만 그 답을 근거로 삼고, 답이 없으면 결론으로 쓰지 말 것.
+  ("~죠?"로 확인하는 질문에 "네"로 답했다면 확인된 것으로 본다)
+- 전사에 "[⚠️ ... 잘렸습니다]", "토큰 한도" 같은 누락 표시가 있으면 그 구간의 내용이 빠져 있다는 뜻이다.
+  빠진 구간을 추측해서 채우지 말 것. 앞뒤 맥락으로 확실한 것만 쓰고,
+  불확실한 것은 "(전사 누락 구간으로 확인 불가)"라고 표기한다.
+- 뜻이 불분명한 문장(STT 오인식이 의심되는 문장)은 결정사항·후속 진행의 근거로 쓰지 말 것.
+`;
+  }
+
   try {
     const response = await fetch('https://api.openai.com/v1/chat/completions', {
       method: 'POST',
@@ -281,7 +317,8 @@ ${refDocs.map((d,i)=>`── 참고 문서 ${i+1}: ${d.title} ──\n${d.text}`
         max_completion_tokens: 20000,
         // 요약 작업은 낮은 추론으로 충분하며, 추론 토큰이 곧 출력 요금이라 비용도 절약된다.
         // 품질이 부족하면 'medium', 더 아끼려면 'none'으로 조정.
-        reasoning_effort: 'low',
+        // 결정사항·담당 판단이 부족하면 Vercel 환경변수 OPENAI_REASONING_EFFORT 를 medium 으로 바꿔 시험해볼 수 있다.
+        reasoning_effort: process.env.OPENAI_REASONING_EFFORT || 'low',
         messages: [
           {
             role: "system",
@@ -290,7 +327,7 @@ ${refDocs.map((d,i)=>`── 참고 문서 ${i+1}: ${d.title} ──\n${d.text}`
 
 [사용자가 선택한 회의 템플릿: ${template}]
 - 템플릿 성격에 맞춰 특정 항목을 중점적으로 요약할 것.
-${dictPrompt}${msPrompt}${refPrompt}${mergePrompt}${wishPrompt}
+${dictPrompt}${msPrompt}${attPrompt}${refPrompt}${mergePrompt}${txGuardPrompt}${wishPrompt}
 ══════════════════════════════════════
 ★★★ 작성자 요구사항 해석 규칙 (~물결표~ 안의 내용, 최우선 적용) ★★★
 ══════════════════════════════════════
@@ -394,7 +431,8 @@ AI가 임의로 톤을 격상하거나 격하하지 말 것.
    키워드: "~가능성 있어", "~우려", "~고려 후 테스트", "~제외 여부 검토"
    예: "최대 3초 딜레이 가능성 있어" → 이슈/리스크
 
-5. 미확정/논의 필요 뉘앙스 → pending(미결)에 배치
+5. 미확정/논의 필요 뉘앙스 → fullSummary의 해당 소주제 아래에 "(결론 미정)"을 붙여 서술
+   (decisions에는 넣지 않는다. followUps에는 수행 주체가 발언에서 드러난 경우에만 넣는다)
    키워드: "~미정", "~논의 필요", "~추후 결정", "~확인 후 판단"
 
 ★ 절대 금지 사항:
@@ -704,7 +742,19 @@ TA, 그래픽 작업, 화면 연출, 배경, 캐릭터, 비주얼,
 ★★★ 판단 기준: "이 회의에서 무엇이 선택되었거나 바뀌었는가?" ★★★
 날짜가 있다는 이유로 결정사항에 넣지 말 것. 일정 공유는 결정이 아니다.
 
-■ 결정사항에 포함되는 유형 (아래에 해당하면 모두 결정사항이다 — 폭넓게 찾을 것):
+★★★ 합의 근거 규칙 (가장 중요) ★★★
+- 결정사항은 "회의 중에 합의가 확인된 것"만 쓴다. 합의 확인이란 다음 중 하나다.
+  ① 한 사람이 제안하고 다른 참석자가 수락·확인함 ("네", "알겠습니다", "그렇게 하죠", "좋아요")
+  ② 여러 사람이 논의한 끝에 방향이 정리되고 누군가 그것을 요약·재확인함
+  ③ 해당 업무를 맡을 조직이 수행하겠다고 답함
+- 반대가 없었다는 사실만으로는 결정이 아니다. 질문이나 우려가 나왔는데 답이 없었다면 결정이 아니다.
+- 회의 앞부분에서 한 사람이 길게 설명한 안·기획·현황은 "발표 내용"이다.
+  발표 내용 자체는 결정이 아니며 fullSummary에만 서술한다.
+  이후 질의응답이나 논의에서 수락·확정·수정된 부분만 결정사항으로 올린다.
+- 제안만 있고 확정 신호가 없으면 결정사항이 아니라 fullSummary에 "(제안)" 또는 "(결론 미정)"으로 쓴다.
+- 질문형 발화("~할 건가요?", "~인가요?")는 그 자체로 결론이 아니다. 뒤에 답이 있을 때만 그 답을 근거로 쓴다.
+
+■ 결정사항에 포함되는 유형 (아래에 해당하면서 위의 합의 근거가 있으면 결정사항이다):
   ① 방식 선택: 여러 안 중 하나를 택함
      예: "무작위 생성 대신 기존 퀘스트에 가변 상황 추가하는 방향으로"
   ② 방향 전환·변경: 기존 계획·방향·범위가 바뀜
@@ -721,9 +771,12 @@ TA, 그래픽 작업, 화면 연출, 배경, 캐릭터, 비주얼,
      예: "검수 없이 지식 데이터를 배포하지 않는 것을 전제로 진행"
   ⑧ 선행 조건 합의: 무엇이 끝나야 다음으로 갈 수 있는지 정함
      예: "비용 산출이 완료되어야 상품 세부 기획에 착수"
+  ⑨ 검증·진행 합의: R&D·PoC·테스트를 해보기로 하고, 기간이나 판단 시점, 실패 시 대안을 정함
+     예: "새 방식의 적용 가능 여부를 1주일간 R&D로 확인하고, 어려우면 기존 방식으로 되돌리기로 합의"
 
-  ★ 명시적으로 "결정했다"는 말이 없어도, 반대 없이 정리된 방향이면 결정사항으로 볼 것.
-    구어체 합의 신호도 결정이다: "그러면 ~하죠", "그렇게 가죠", "~로 정리하겠습니다"
+  ★ 명시적으로 "결정했다"는 말이 없어도 구어체 합의 신호가 있으면 결정이다:
+    "그러면 ~하죠", "그렇게 가죠", "~로 정리하겠습니다", 제안에 대한 "알겠습니다"
+    단, 위 "합의 근거 규칙"을 충족해야 한다.
 
 ■ 반드시 제외할 것:
   ✗ 날짜·시점만 있고 선택·변경이 없는 일정 공유
@@ -733,10 +786,10 @@ TA, 그래픽 작업, 화면 연출, 배경, 캐릭터, 비주얼,
   ★ 단, 일정에 **선택·변경·범위 합의가 함께 있으면** 결정사항이다.
     (예: "10월 말 일괄 확인 대신 중간 검증을 넣는 방식으로 변경" → 결정 ○)
 
-■ 개수: **4~7개**를 목표로 한다.
-  위 8개 유형을 차례로 훑으면 대부분의 회의에서 이 정도는 나온다.
-  4개 미만이면 유형 ③~⑧을 놓친 것이 아닌지 다시 검토할 것.
-  단, 개수를 채우려고 단순 일정 공유를 넣지는 말 것.
+■ 개수: 정해진 목표 개수는 없다. 합의가 확인된 것만 쓰고, 많아도 7개를 넘기지 말 것.
+  위 9개 유형을 차례로 훑어 합의가 확인된 것을 빠짐없이 찾되,
+  개수를 채우려고 발표 내용·제안·일정 공유를 결정사항으로 올리지 말 것.
+  합의가 확인된 것이 없으면 빈 배열이어도 된다.
 
 ■ 작성 방식: "무엇을 → 어떻게 하기로 했는지"와 그 이유·배경이 드러나게 쓸 것.
   가능하면 무엇을 택하지 않았는지(반대 선택지)도 함께 담아 판단의 맥락을 남긴다.
@@ -756,16 +809,18 @@ TA, 그래픽 작업, 화면 연출, 배경, 캐릭터, 비주얼,
 ✗ "강화학습 용병은 9월 18일 업데이트를 목표로 진행" → 날짜만 있고 선택·변경이 없다
 ✗ "내부 1차 구현 완료 및 서버 반영 완료" → 결정이 아니라 사실 보고
 ✗ "호감도 대화 범위를 R&D 중" → 방향이 정해지지 않은 진행 상태 (후속 진행에)
+✗ 발표자가 회의 초반에 설명한 설계 방향을, 이후 수락이나 수정 없이 결정으로 옮긴 것 → 발표 내용이다 (fullSummary에만)
+✗ 한 참석자의 질문에 답이 없었는데 한쪽 입장을 결론으로 쓴 것
 
 ■ pending / followUps.discussion — 사용하지 않는다 (매우 중요):
 - 이 회의록 양식에서는 "논의 필요 / 미결" 항목을 별도로 출력하지 않는다.
-  후속 진행과 내용이 중복되기 때문이다.
 - pending 은 항상 빈 배열([])로, followUps.discussion 도 항상 빈 배열([])로 둘 것.
-- 미정이거나 결론 없이 끝난 사항, 추가 논의가 필요한 사항도 버리지 말고
-  해당 작업을 수행할 부서의 followUps 배열에 넣을 것.
+- 미정이거나 결론 없이 끝난 사항은 fullSummary의 해당 소주제 아래에 "(결론 미정)"을 붙여 서술한다.
+  결론이 나지 않은 이유나 남은 쟁점(기준 미정, 시점 미정 등)도 함께 적는다.
+- 미결 사항을 followUps에 넣는 것은 "그 후속 논의나 정리를 누가 하기로 했는지 발언에서 드러난 경우"에만 허용한다.
   이때 문장 안에 상태를 드러낸다.
-  예: followUps.planning 에 {"task": "사망 가이던스 대체 방식 재논의 필요 (방향 미정)", "assignee": null}
-- 어느 부서 소관인지 판단이 어려우면, 논의를 주도할 가능성이 가장 큰 부서에 배치할 것.
+  예: followUps.planning 에 {"task": "사망 가이던스 대체 방식 재논의 (방향 미정)", "assignee": null, "basis": "stated"}
+- 수행 주체가 발언에서 드러나지 않으면 소관을 추측해 부서에 배치하지 말 것. followUps에 넣지 않는다.
 
 ■ issues (이슈/리스크) 작성 규칙:
 - 전체 요약 안에서 이미 언급된 이슈(딜레이 등)를 별도로 또 나열하지 말 것
@@ -781,14 +836,15 @@ JSON 출력 구조 (엄격 준수)
 {
   "keyPoints": "핵심 요약. 4~6개 항목, 각 항목 50~90자로 배경·조건·결론 포함. 소주제 들여쓰기 가능. 마크다운 불릿(- ) 형식",
   "fullSummary": "전체 내용 요약. 대주제/소주제/세부사항 3단 계층형 리스트. 발화 주체 명시",
-  "decisions": ["'~확정','~결정' 뉘앙스만. '~완료'는 넣지 말 것. 1~3개. 없으면 빈 배열"],
+  "decisions": ["합의가 확인된 것만. '~완료'는 넣지 말 것. 개수 목표 없음, 최대 7개. 없으면 빈 배열"],
+  "decisionEvidence": ["decisions와 같은 순서, 같은 개수. 각 결정의 근거가 된 제안과 수락 발언의 요지를 한 줄로 (예: '기획 제안 → AI센터 수락')"],
   "followUps": {
     "_deadline": null,
-    "planning": [{"task": "간결한 액션 아이템", "assignee": "담당자 or null", "priority": 1, "confirmed": false}],
-    "development": [{"task": "간결한 액션 아이템", "assignee": "담당자 or null", "priority": 1, "confirmed": false}],
-    "management": [{"task": "간결한 액션 아이템", "assignee": "담당자 or null", "priority": 1, "confirmed": false}],
-    "ai": [{"task": "간결한 액션 아이템", "assignee": "담당자 or null", "priority": 1, "confirmed": false}],
-    "graphic": [{"task": "간결한 액션 아이템", "assignee": "담당자 or null", "priority": 1, "confirmed": false}],
+    "planning": [{"task": "간결한 액션 아이템", "assignee": "담당자 or null", "priority": 1, "confirmed": false, "basis": "stated 또는 inferred", "evidence": "근거 발언 요지 한 줄"}],
+    "development": [{"task": "간결한 액션 아이템", "assignee": "담당자 or null", "priority": 1, "confirmed": false, "basis": "stated 또는 inferred", "evidence": "근거 발언 요지 한 줄"}],
+    "management": [{"task": "간결한 액션 아이템", "assignee": "담당자 or null", "priority": 1, "confirmed": false, "basis": "stated 또는 inferred", "evidence": "근거 발언 요지 한 줄"}],
+    "ai": [{"task": "간결한 액션 아이템", "assignee": "담당자 or null", "priority": 1, "confirmed": false, "basis": "stated 또는 inferred", "evidence": "근거 발언 요지 한 줄"}],
+    "graphic": [{"task": "간결한 액션 아이템", "assignee": "담당자 or null", "priority": 1, "confirmed": false, "basis": "stated 또는 inferred", "evidence": "근거 발언 요지 한 줄"}],
     "discussion": []
   },
   "pending": [],
@@ -801,6 +857,10 @@ JSON 출력 구조 (엄격 준수)
 - 해당 부서 업무가 없으면 빈 배열 [] 반환
 - "discussion"과 "pending"은 사용하지 않는다. 항상 빈 배열([])로 두고, 논의 필요 사항도 해당 부서 배열에 넣을 것
 - assignee는 회의 내용에서 담당자가 명시된 경우만 기입, 불명확하면 null
+- basis: 회의 중 누군가 "하겠다", "해주세요", "정리해서 드릴게요"처럼 수행이나 요청을 직접 말했으면 "stated",
+  회의 흐름상 필요해 보여서 AI가 도출한 것이면 "inferred". 애매하면 "inferred".
+- evidence: 근거가 된 발언의 요지를 한 줄로. inferred면 "발언 없음, ○○ 실행에 필요" 식으로 도출 이유를 적는다.
+- ★ 발언에서 맡겠다고 한 조직이 없는데 소관을 추측해 부서를 정하지 말 것. 이때는 priority 3 으로 낮추거나 넣지 않는다.
 - ★ 전체 요약과 중복되는 내용을 나열하지 말 것. 간결한 액션 아이템만.`
           },
           { role: "user", content: (hasMemo && hasTx)
@@ -862,7 +922,9 @@ JSON 출력 구조 (엄격 준수)
             dept: k,
             task: String(task).trim().replace(/^>>\s*/, ''),
             assignee: (it && it.assignee) || null,
-            priority: Math.min(Math.max(pr, 1), 3)
+            priority: Math.min(Math.max(pr, 1), 3),
+            basis: (it && it.basis === 'stated') ? 'stated' : 'inferred',
+            evidence: String((it && it.evidence) || '').trim()
           };
           if (it && it.confirmed === true) confirmed.push(row);
           else suggested.push(row);
@@ -881,7 +943,8 @@ JSON 출력 구조 (엄격 준수)
       resultJson.followUps = rebuilt;
       // 제안은 별도 영역으로 분리해 사용자가 채택 여부를 고르게 한다
       resultJson.suggestedFollowUps = keptSuggested.map(it => ({
-        dept: it.dept, task: it.task, assignee: it.assignee
+        dept: it.dept, task: it.task, assignee: it.assignee,
+        basis: it.basis, evidence: it.evidence
       }));
     }
 

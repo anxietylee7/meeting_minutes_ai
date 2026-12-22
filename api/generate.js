@@ -176,45 +176,169 @@ function similarTask(a, b) {
     && !!partner(a.task) && partner(a.task) === partner(b.task);
 }
 
-// 긴 전사에서 짧게 지나가는 발언을 재확인한다. 원문을 대체하거나 규칙으로 자동 확정하지 않는다.
+// 발췌는 모델이 다시 확인할 위치를 알려 줄 뿐이다. 원문 전체는 별도로 보낸다.
+// 앞에서부터 정해진 수만 자르지 않고 전 구간과 여러 종류의 단서를 번갈아 선택한다.
 function reviewExcerpts(transcript) {
   const lines = transcript.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-  const groups = [[], [], [], []];
+  const patterns = [
+    /(?:^|[:：]\s*|[.?!]\s+)(?:알겠습니다|그렇게\s*(?:하죠|해요|합시다)|그걸로\s*하죠|좋습니다|네[,.]?\s*맞아요)/,
+    /\d{1,4}\s*(?:년|월|일|주|분기|시간|분)|\d{1,2}[./]\d{1,2}|이번\s*주|차주|다음\s*(?:주|달)|출시|라이브|오픈|런칭|늦어도|까지는|일정.{0,12}(?:변경|조정|지연)/,
+    /재시작|재기동|내려갔다|복구|재접속|유지돼야|돼야\s*(?:하|되)|되어야|필수|반드시|안\s*되더라도|병목|선행|제약|예외|실패/,
+    /내부적?으로|내부에서|정리.{0,36}(?:드리|답변|회신|전달|공유|요청)|(?:검토|확인|생각|조사).{0,25}(?:해\s*보|해\s*볼|하겠|해\s*드)|별도.{0,18}(?:얘기|협의|논의)|(?:말씀드릴|공유할|연락할|요청할|전달할)게/,
+    /\d[\d,.]*\s*(?:명|대|건|회|개|원|달러|%|배|시간|개월|주|일|GB|TB)|예산|비용|계약|견적|인력|메모리|상한|한도|용량|공수/i,
+    /별도\s*(?:건|태스크|안건)|다음\s*(?:건|안건)|변경|지연|연기|보류|마무리|완료|번복|착각|미루|피드백|다시\s*확인/
+  ];
+  const groups = patterns.map(()=>[]);
+  // 기한 변경, 기간 비교, 수량 추정 등 수치와 의미가 함께 나온 발언을 먼저 확보한다.
+  const numeric = [];
+  const quantity = /\d[\d,.]*\s*(?:개월|시간|년|월|일|주|명|대|건|회|개|원|달러|%|배|GB|TB)/gi;
+  const context = /변경|일정|예정|계약|기본|비용|기한|지연|조정|예산|견적|산정|계산|마감|한도|리밋|완료|테스트|필요/;
   const seen = new Set();
-  const add = (group, i, start, end) => {
-    const line = lines[i];
-    const excerpt = line.slice(Math.max(0, start - 65), end + 95);
-    const key = group + compact(excerpt);
-    if (seen.has(key) || groups[group].length >= 20) return;
-    seen.add(key);
-    groups[group].push({line:i + 1, excerpt});
-  };
-  lines.forEach((line, i) => {
-    const reply = line.match(/(?:^|[:：]\s*|[.?!]\s+)(알겠습니다|그렇게\s*(?:하죠|합시다|해요)|그걸로\s*하죠|좋습니다|네[,.]?\s*맞아요)/);
-    if (reply && i && /제외|빼야|빼죠|빼고|보류|포함|우선|먼저|미루|하기로|합시다|하죠|진행|바꾸/.test(lines[i-1])) {
-      add(0, i-1, lines[i-1].length-170, lines[i-1].length);
-      add(0, i, reply.index, reply.index + reply[0].length);
+  lines.forEach((line,i)=>{
+    if (/^(?:AI가 생성한 핵심 내용을 클릭해서 확인해보세요|AI 회의록 생성|✦)$/.test(line))return;
+    const values=[...line.matchAll(quantity)];
+    if(values.length && (context.test(line)||values.length>1)) {
+      const start=values[0].index;
+      numeric.push([{line:i+1,excerpt:line.slice(Math.max(0,start-75),start+215)}]);
     }
-    const patterns = [
-      [1, /\d{1,2}월|\d{1,2}일(?:까지|에|로|\s)|\d{1,2}주(?:간|일|차|\s)|이번\s*주|차주|다음\s*(?:주|달)|출시|라이브|오픈|런칭|정식\s*서비스|늦어도|까지는/],
-      [2, /재시작|재기동|내려갔다|복구|재접속|유지돼야|돼야\s*(?:하|되)|되어야|필수|반드시|안\s*되더라도/],
-      [3, /내부적?으로|내부에서|정리.{0,36}(?:드리|답변|회신|전달|공유|요청)|(?:검토|확인|생각).{0,25}(?:해\s*보|해\s*볼|하겠|해\s*드)|별도.{0,18}(?:얘기|협의|논의)/]
-    ];
-    for (const [group, pattern] of patterns) {
-      const m = line.match(pattern);
-      if (m) add(group, i, m.index, m.index + m[0].length);
+    for (let k=0;k<patterns.length;k++) {
+      const hit = line.match(patterns[k]);
+      if (!hit) continue;
+      const batch = [];
+      if (k===0) {
+        if (!i || !/제외|빼야|빼죠|빼고|보류|포함|우선|먼저|미루|하기로|합시다|하죠|진행|바꾸|확인|정리/.test(lines[i-1])) continue;
+        batch.push({line:i,excerpt:lines[i-1].slice(-210)});
+      }
+      const excerpt=line.slice(Math.max(0,hit.index-95),hit.index+hit[0].length+125);
+      const key=compact(batch.map(e=>e.excerpt).join(' ')+excerpt);
+      if (!seen.has(key)) {
+        seen.add(key);
+        groups[k].push([...batch,{line:i+1,excerpt}]);
+      }
     }
   });
-  // 종류별로 번갈아 선별해 한 종류의 발언이 다른 종류를 밀어내지 않도록 한다.
-  const byLine = new Map();
-  for (let j=0; j<20 && byLine.size<22; j++) {
-    for (const group of groups) {
-      const hit = group[j];
-      if (hit && !byLine.has(hit.line)) byLine.set(hit.line, hit);
+  // 첫 발언, 마지막 발언, 중간 발언 순으로 구간을 이분해 고르게 뽑는다.
+  function spread(rows) {
+    if (rows.length<3) return rows;
+    const ordered=[rows[0],rows[rows.length-1]];
+    const ranges=[[1,rows.length-2]];
+    for (let j=0;j<ranges.length;j++) {
+      const [lo,hi]=ranges[j], mid=Math.floor((lo+hi)/2);
+      ordered.push(rows[mid]);
+      if(lo<mid)ranges.push([lo,mid-1]);
+      if(mid<hi)ranges.push([mid+1,hi]);
+    }
+    return ordered;
+  }
+  const buckets=groups.map(spread), selected=new Map();
+  for(const [hit] of spread(numeric).slice(0,16))selected.set(hit.line,hit);
+  for(let j=0;j<Math.max(...buckets.map(b=>b.length)) && selected.size<44;j++) {
+    for(const bucket of buckets) {
+      if(selected.size>=44)break;
+      for(const hit of bucket[j]||[])if(!selected.has(hit.line))selected.set(hit.line,hit);
     }
   }
-  return [...byLine.values()].sort((a,b) => a.line-b.line);
+  return [...selected.values()].sort((a,b)=>a.line-b.line);
 }
+
+const listOf = value => Array.isArray(value) ? value : [];
+const singleLine = value => typeof value === 'string' ? value.replace(/\s+/g,' ').trim() : '';
+const flatSource = s => s.normalize('NFC').replace(/\s+/g,'');
+const titleOf = s => singleLine(s).replace(/^[-*]\s+/,'').replace(/^\*\*(.+)\*\*$/,'$1').trim();
+function figures(value) {
+  return value.replace(/(\d),(?=\d{3}(?:\D|$))/g,'$1')
+    .replace(/(\d)\s+(?=[년월일주시간분초%대명건원])/g,'$1')
+    .match(/\d+(?:[./:]\d+)*(?:개월|시간|년|월|일|주|시|분|초|%|대|명|건|원)?/g)||[];
+}
+function anchored(quote, text, raw) {
+  const q=flatSource(singleLine(quote));
+  if(q.length<5 || q.length>260 || !raw.includes(q))return false;
+  const values = new Set(figures(quote));
+  return figures(text).every(n=>values.has(n));
+}
+
+// 화면을 바꾸지 않고 안건별 논점과 하위 근거를 기존 마크다운 형식으로 변환한다.
+function renderTopics(data, source, keepManualOutline) {
+  const body=data.fullSummary;
+  const rows=listOf(body);
+  const raw=flatSource(source);
+  if (rows.some(r=>r && typeof r==='object')) {
+    const sections=new Map();
+    function emit(point,level,out) {
+      if(level>10)return;
+      const text=singleLine(typeof point==='string'?point:point?.text).replace(/^[-*]\s+/,'');
+      if(!text)return;
+      out.push('  '.repeat(level)+'- '+text);
+      for(const item of listOf(point?.details))emit(item,level+1,out);
+    }
+    for(const row of rows) {
+      const title=titleOf(row?.topic), key=compact(title);
+      if(!key)continue;
+      const section=sections.get(key)||{title,blocks:[]};
+      const points=listOf(row.points);
+      for(const point of (points.length?points:[row])) {
+        const block=[];
+        emit(point,1,block);
+        if(block.length&&!section.blocks.includes(block.join('\n')))section.blocks.push(block.join('\n'));
+      }
+      if(section.blocks.length)sections.set(key,section);
+    }
+    data.fullSummary=[...sections.values()].map(s=>['- **'+s.title+'**',...s.blocks].join('\n')).join('\n');
+  } else if (Array.isArray(body)) data.fullSummary=body.filter(s=>typeof s==='string').join('\n');
+  if(typeof data.fullSummary!=='string'||!data.fullSummary.trim()||keepManualOutline)return;
+  // 색인에 있으나 본문에서 사라진 안건만 복원한다. 참고 문서는 원문 근거에 포함하지 않는다.
+  const titles=new Set(data.fullSummary.split('\n').filter(l=>/^[-*]\s+/.test(l)).map(l=>compact(titleOf(l))));
+  let rendered=compact(data.fullSummary);
+  for(const entry of listOf(data.evidenceIndex?.agenda)) {
+    const title=titleOf(entry?.topic), key=compact(title), text=singleLine(entry?.summary);
+    if (!key||!text||titles.has(key)||rendered.includes(compact(text))||title.length>100||text.length>260)continue;
+    if(!anchored(entry.quote,title+' '+text,raw))continue;
+    data.fullSummary+='\n- **'+title+'**\n  - '+text;
+    rendered+=compact(title+text);
+    titles.add(key);
+  }
+}
+
+// 이미 정해진 일정이나 검토 요청을 새 결정으로 올리지 않는다. 날짜가 있어도 범위·방식 변경 합의는 허용한다.
+function normalizeDecisions(data, source) {
+  const raw=flatSource(source), decisions=[], evidence=[], seen=new Set();
+  const allowed=new Set(['선택','변경','범위','보류','기준','주관','순서','조건부','검증합의']);
+  for (const [i,item] of listOf(data.decisions).entries()) {
+    const legacy=typeof item==='string';
+    const text=singleLine(legacy?item:item?.text);
+    if (!text || seen.has(compact(text)))continue;
+    if (!legacy) {
+      if(!allowed.has(item?.kind) || !anchored(item.quote,'',raw))continue;
+      const quote=singleLine(item.quote);
+      if(/(?:확인|회신|공유|정리|전달)(?:해|해\s*주|\s*부탁)(?:\s*주세요|\s*실|\s*세요|드립니다)/.test(quote) && item.kind!=='검증합의')continue;
+      const reply=singleLine(item.acceptance);
+      if (reply) {
+        // 앞서 다른 안건에 나온 '네'를 수락 근거로 쓰지 않는다.
+        const proposal=flatSource(item.quote), acceptance=flatSource(reply);
+        let paired=false, pos=raw.indexOf(proposal);
+        while(pos>=0){
+          const after=pos+proposal.length;
+          const distance=raw.slice(after,after+900).indexOf(acceptance);
+          if(distance>=0 && (acceptance.length>6 || distance<=160)){paired=true;break;}
+          pos=raw.indexOf(proposal,after);
+        }
+        if(!paired)continue;
+      }
+      if(!reply && /(?:미확정|미결정|확정되지|결정되지|합의되지|확정\s*전|결정\s*예정|정해지지)/.test(item.quote))continue;
+      if(!reply && !/(?:하기로|기로\s*(?:했|함|하|결정)|확정|합의|결정|채택|보류함|정해졌)/.test(item.quote))continue;
+    }
+    const dateOnly=/(?:일정|\d+\s*(?:월|일)|\d+[/.-]\d+).{0,80}(?:공유|인지|예정|준비|고려|참고|재확인)/.test(text);
+    if(dateOnly && !/변경|연기|보류|확정|앞당|미루|미뤄|전환|대체|선택|신설|도입|조정|분리|제외|우선순위|조건부|합의|채택|추가하기로/.test(text)
+       && (legacy || !['조건부','검증합의','변경','범위','보류'].includes(item.kind)))continue;
+    seen.add(compact(text));
+    decisions.push(text);
+    evidence.push(legacy?singleLine(data.decisionEvidence?.[i]):[singleLine(item.quote),singleLine(item.acceptance)].filter(Boolean).join(' → '));
+    if(decisions.length===7)break;
+  }
+  data.decisions=decisions;
+  data.decisionEvidence=evidence;
+}
+
 
 // 같은 응답의 마지막에 원문과 재대조한 보완 항목만 반영한다.
 // 근거가 원문에 없거나 본문과 중복되는 경우, 해당 항목을 자동으로 덧붙이지 않는다.
@@ -244,12 +368,15 @@ function applyReview(data, source) {
     while (end < lines.length && !heading(lines[end])) end++;
     const section = lines.slice(first+1,end);
     if (section.some(s => compact(s).includes(compact(text)) || similarity(s,text) >= 0.87)) continue;
-    // 다른 안건의 날짜가 섞이지 않도록 인용한 구절과 수치를 대조한다.
-    const numbers = v => v.replace(/(\d)\s+(?=[월일주년시분초%])/g,'$1')
-      .match(/\d+(?:[./:]\d+)*(?:월|일|주|년|시|분|초|%)?/g) || [];
-    const cited = new Set(numbers(d.quote));
-    if (numbers(text).some(v=>!cited.has(v))) continue;
-    lines.splice(end,0,'  - '+text);
+    if (!anchored(d.quote,text,raw)) continue;
+    const parent = compact(singleLine(d.parent));
+    const index = parent ? lines.findIndex((line,i)=>i>first && i<end &&
+      /^  - /.test(line) && compact(line.slice(4))===parent) : -1;
+    if(index>=0){
+      let after=index+1;
+      while(after<end && /^    /.test(lines[after]))after++;
+      lines.splice(after,0,'    - '+text);
+    } else lines.splice(end,0,'  - '+text);
     changed = true;
   }
   if (changed) data.fullSummary = lines.join('\n');
@@ -334,6 +461,9 @@ export default async function handler(req, res) {
   }
   const manual = markedTasks(rawText);
   const excerpts = reviewExcerpts(transcript);
+  // 직접 지정한 목차나 제외 요청이 있을 때는 생략된 안건을 임의로 되살리지 않는다.
+  const manualOutline = /^\s*(?:\*\s+|<[^>]+>|--+>)/m.test(rawText) ||
+    /~[^~\n]*(?:제외|생략|빼줘|빼고|만\s*(?:작성|정리|요약|표시))[^~\n]*~/.test(rawText);
   // 회의 유형: 'internal' = 센터 내부 회의, 그 외(기본) = 업무 미팅
   const isInternal = meetingType === 'internal';
   const ORG = isInternal ? ORG_SETS.internal : ORG_SETS.work;
@@ -409,6 +539,7 @@ ${keySpeaker ? `■ 의사결정권자 식별:
 - 볼드/밑줄 범위는 그 항목의 문장 전체로 한다. 일부 단어만 감싸지 말 것.
 - 대표님 발언인지 불확실하면 대표님) 을 붙이지 말고 밑줄(_내용_)로 처리한다.
 - 확정된 사항으로 격상하지 말 것. "~요청", "~희망", "~제안" 등 원문의 톤을 유지한다.
+- 표시 예시는 최종 화면의 형식이다. fullSummary의 text에는 강조 기호만 남기고 불릿을 넣지 않는다.
 - 배치 위치: 수행 주체가 분명하면 해당 부서 followUps에, 전체 방향에 대한 희망이면
   fullSummary의 해당 대주제 아래에 둔다. 중요도가 높으면 keyPoints에도 포함한다.
 
@@ -627,36 +758,11 @@ ${dictPrompt}${msPrompt}${attPrompt}${refPrompt}${mergePrompt}${txGuardPrompt}${
 입력 들여쓰기 기호 해석 규칙 (매우 중요)
 ══════════════════════════════════════
 
-사용자는 회의 내용을 작성할 때 줄 맨 앞의 기호로 계층(들여쓰기 단계)을 표현할 수 있다.
-이 기호가 있으면 그 계층 구조를 fullSummary와 keyPoints의 마크다운 들여쓰기에 그대로 반영할 것.
-
-■ 기호 → 단계 매핑:
-- "*" 로 시작 → 0단계 (대주제). 마크다운: "- **내용**" (볼드, 들여쓰기 없음)
-- "-" 로 시작 → 1단계 (소주제). 마크다운: 공백 2칸 + "- 내용"
-- "-->" 로 시작 → 2단계 (세부사항). 마크다운: 공백 4칸 + "- 내용"
-- "--->" 또는 "---->" 로 시작 → 3단계. 마크다운: 공백 6칸 + "- 내용"
-- 화살표의 대시(-) 개수가 1개씩 늘 때마다 한 단계씩 더 깊어진다. (--> 2단계, ---> 3단계, ----> 4단계 …)
-
-■ 처리 원칙:
-- 입력 줄 앞의 기호 자체(*, -, -->, ---->)는 최종 출력에 그대로 남기지 말 것.
-  기호는 "단계 지시자"일 뿐이며, 그 단계에 맞는 마크다운 들여쓰기(- 불릿 + 공백)로 변환한다.
-- 기호로 표현된 부모-자식 관계를 반드시 유지할 것. 자식 항목(더 깊은 단계)은
-  바로 위의 부모 항목 아래에 들여쓰기로 배치한다.
-- 기호가 없는 일반 줄글로 작성된 부분은 기존 규칙대로 내용을 파악해 적절한 단계로 정리한다.
-- 기호로 명시된 계층이 있으면 AI가 임의로 단계를 바꾸지 말고 사용자가 지정한 단계를 존중할 것.
-
-■ 예시:
-입력:
-* 정보 전송 및 표시
-- 센터에서 1차 작업으로 정보를 전송하고 클라이언트에서 표시
-- 맞춤형 가이드 버튼 클릭 시 분석 시작과 로딩 표시 진행
---> 생성 시간이 너무 길면 클릭과 동시에 생성하는 방안도 있으나 리소스 투입 우려 존재
-
-출력(fullSummary):
-- **정보 전송 및 표시**
-  - 센터에서 1차 작업으로 정보를 전송하고 클라이언트에서 표시
-  - 맞춤형 가이드 버튼 클릭 시 분석 시작과 로딩 표시 진행
-    - 생성 시간이 너무 길면 클릭과 동시에 생성하는 방안도 있으나 리소스 투입 우려 존재
+메모의 * 또는 <제목>은 fullSummary의 topic, - 는 points의 text, -->는 그 아래 details로 표현한다.
+--->처럼 단계가 깊어지면 details 안에 다시 {text,details}를 사용한다. 입력에서 지정한 부모·자식 관계를 보존한다.
+불릿과 들여쓰기는 서버에서 그리므로 topic과 text 안에는 불릿·들여쓰기·화살표를 쓰지 않는다.
+별도 강조 요청에 따른 **강조**나 _밑줄_은 text 안에 유지한다. keyPoints만 마크다운 불릿 문자열이다.
+계층 표시가 없거나 여러 형식이 섞인 부분에서는 아래 공통 원칙을 쓴다.
 ══════════════════════════════════════
 원문 뉘앙스 보존 규칙 (매우 중요)
 ══════════════════════════════════════
@@ -666,10 +772,7 @@ AI가 임의로 톤을 격상하거나 격하하지 말 것.
 
 ■ 뉘앙스 판단 기준:
 
-1. 확정/결정 뉘앙스 → decisions(결정사항)에 배치
-   키워드: "~하기로 했다", "~확정", "~결정", "~로 간다", "~합의"
-   예: "기존 TTS 3개를 사용하기로 결정" → 결정사항
-
+1. 이번 회의에서 새로 선택하거나 변경하고 수락된 것만 결정이다. 과거의 확정 사항을 반복해서 말한 것은 현황이다.
 2. 진행 중인 업무, 필요성 언급, 가능성 검토는 전체 내용 요약에만 쓴다.
 3. 새로 합의한 작업, 구체적인 요청이나 수행 약속만 후속 진행 후보로 분류한다.
    실제로 수락하지 않은 요청은 요청 상태로 남긴다. 답 없는 질문만으로 업무를 만들지 않는다.
@@ -700,25 +803,26 @@ ${deptClassRules}
 4. 자연스러운 명사형 종결
 5. 전체 요약의 세부 사항을 그대로 복사하지는 말 것 (핵심 항목은 상위 수준에서 요약)
 
-올바른 핵심 요약 예시:
-- 용병 TTS는 별도 제작 없이 기존 3개 TTS 사용 확정
-  - LM 테이블은 성향 8개에 맞춰 분리 생성 예정
-- 실시간 TTS 모델 업데이트 필요 및 TTS 개선 태스크 생성 예정
-- 발화 생성 모델 교체 예정 (gpt-5.N mini 모델)
+6. 본문과 적용 대상·조건·날짜·확정 수준이 같아야 한다. "각각 호출"을 "양방향"으로, "전체 사용자 대상 특정 기능"을 "전체 기능"으로 바꾸지 않는다.
+7. 희망 시점과 필수 시점이 다르면 둘을 함께 쓰거나 필수 시점만 쓴다. 예시·가정·기존 일정은 확정 기한이 아니다.
 
-잘못된 핵심 요약 예시 (이렇게 쓰면 안 됨):
-✗ "다국어 TTS 캐싱 서버 활용과 최대 3초 딜레이 이슈 존재" → 세부 사항이므로 전체 요약에만 넣을 것
-✗ "TTS 음소거 옵션 추가 예정" → 부수적 작업이므로 핵심 아님
+■ 회의 성격과 무관하게 모든 안건에 적용하는 기준
+- 제목이나 회의 유형으로 내용을 제한하지 않는다. 회의 전체에서 주제가 바뀌거나 이전 안건으로 돌아오는 지점을 모두 살핀다.
+- 원문을 앞·중간·뒤로 나누어 살펴본 뒤 동일 안건은 모은다. 마지막 안건 이후 추가 질문이나 짧은 진행 보고도 검토한다.
+- 새 대상, 별개 산출물, 독립적 검토나 일정이 등장하면 별도 안건 후보로 잡는다. 단순 예시, 잡담, 같은 내용의 반복은 제외한다.
+- 안건마다 아래 정보 중 발언에 실제로 있는 것만 남긴다. 같은 회의 안에서도 안건에 따라 작성 방식이 달라진다.
+  · 상태 공유는 완료된 범위와 남은 일, 변경 전후, 지연 원인, 다음 확인 시점을 구별한다. 개발 완료와 배포 완료를 구별한다.
+  · 검토나 토론은 제안과 목적, 반론, 대안의 장단점, 남은 쟁점과 판단 근거를 연결한다. 결론을 만들지 않는다.
+  · 의사결정은 선택된 방침과 예외 범위, 번복, 조건을 확인한다. 구체적인 요청과 수락이나 후속 약속도 찾는다.
+  · 일정과 규모는 대상별로 수치·단위·기간·근거를 엮는다. 초기 산정, 실측, 희망, 필수, 확정, 가정, 비용 비교를 구별한다.
+  · 복수 선택지의 수량·가격·기한을 하나의 범위나 확정 수치로 바꾸지 않는다. 전달 대상과 수행자를 섞지 않는다.
+- 위 항목은 확인 기준이다. 내용이 없는 소제목이나 "미정" 문장을 억지로 채우지 않는다.
+- 참석자나 직책은 명시된 경우만 쓴다. 특정인 불참으로 팀 전체가 불참했다고 해석하지 않는다.
 
-■ fullSummary (전체 내용 요약) 작성 규칙:
-
-★★★ 절대 줄글/문단 형태로 작성 금지 ★★★
-반드시 계층형 불릿 리스트 형태로만 작성할 것.
-
-형식 규칙:
-1. 대주제: "- **주제명**" (볼드)
-2. 소주제: 공백 2칸 + "- " (들여쓰기 1단)
-3. 세부사항: 공백 4칸 + "- " (들여쓰기 2단) — 필요한 경우에만
+■ fullSummary 작성 규칙
+1. topic은 실제 안건명, points는 서로 다른 논점의 배열이다. 한 줄에 하나의 논점을 담는다.
+2. 논점마다 text에 무엇이 문제인지 또는 무엇을 정했는지 요약하고, details에 바로 그 근거·영향·조건·질의응답을 연결한다.
+3. 한 안건의 배경, 비용, 대안 등을 전부 같은 단계에 나열하지 않는다. 독립 사실만 있으면 details는 빈 배열로 둔다.
 4. 각 항목은 명사형 종결하되, 단순 나열이 아니라 배경/이유/조건을 함께 기술할 것
    - 짧은 예: "실시간 모델 적용 필요" (너무 짧음)
    - 적절한 예: "비실시간 모델 디벨롭 중이나 용병 특성상 실시간 모델 적용이 필요하다고 판단" (배경+결론)
@@ -739,49 +843,27 @@ ${deptClassRules}
    - 사실은 현재 동작으로, 제안은 "○○ 방안 제안", 요청은 "○○ 요청", 검토 중인 사항은 "○○ 검토"로 구분한다.
      "가능성이 논의됨", "필요성이 제기된 것으로 보임"처럼 불확실성 표현을 겹치지 않는다.
      같은 단락에서는 미확정인 지점만 한 번 밝히고, 별개의 조건과 근거를 생략하지 않는다.
-7. 부수적 작업(모델 교체, 옵션 추가 등)은 "기타 작업" 대주제로 묶을 것
-8. 입력에 들여쓰기 기호(*, -, -->, ---->)로 계층이 표시되어 있으면,
-   위의 "입력 들여쓰기 기호 해석 규칙"에 따라 그 단계를 그대로 마크다운 들여쓰기에 반영할 것
+7. 별개의 업무를 단순히 기타로 합치지 않는다. 동일 안건 안에서도 일정, 작업 범위, 접근 방식은 알맞은 논점 아래 정리한다.
+8. 회의 내용을 복기할 수 있게 논점마다 50~90자 정도를 기준으로 충분한 맥락을 보존한다. 짧은 근거는 그대로 둔다.
+9. 전체 요약의 분량과 안건 수를 핵심 요약 개수나 후속 업무 개수에 맞춰 줄이지 않는다. 메모가 지정한 구조와 강조는 유지한다.
 
-★ 문장 길이 기준:
-- 각 항목은 50~90자 정도로 충실하게 작성할 것 (30자 이하로 짧게 끊지 말 것)
-- "무엇을 + 왜/어떻게/언제" 구조로 배경과 맥락을 반드시 포함시킬 것
-- 논의된 조건, 수치, 일정, 우려 사항이 있으면 항목 안에 함께 담을 것
-- 두 문장으로 나누어도 무방하다. 정보가 빠지는 것보다 다소 길어지는 편이 낫다
-- 단, 한 항목이 3줄을 넘기지는 말 것
+형식 예시 (예시의 내용과 수치는 이 회의의 근거가 아님):
+[{"topic":"자료 공개 범위","points":[
+ {"text":"외부 배포 전 공개 대상과 검토 절차를 구분해 운영하는 방안 논의","details":["원본에 내부 검토 의견이 포함되어 있어 편집본만 배포하자는 제안","예외 상황의 승인 주체는 추가 논의 필요"]},
+ {"text":"배포 일정은 검수 완료 후 재조정 예정","details":[]}
+]}]
 
-올바른 전체 요약 예시 (반드시 이 형태를 따를 것):
-- **용병 성향 LM 및 TTS 처리**
-  - 용병 TTS는 별도 제작 없이 기존 3개 TTS를 그대로 사용하기로 확정
-    - 용병 성향 8개에 맞춰 LM 테이블만 분리 생성하여 대응
-    - TTS 매핑 방식은 기획에서 확정 후 AI센터에 전달 예정
-- **TTS 개선**
-  - 비실시간 모델 디벨롭 중이나 용병 특성상 실시간 모델 적용이 필요하다고 판단
-    - 실시간/비실시간 병행 적용 가능성 및 퀄리티 기준 산정을 위한 별도 논의 예정
-  - 용병 TTS 개선 태스크를 CBT 전까지 마무리하는 것을 목표로 별도 생성 예정
-- **다국어 TTS 및 딜레이 이슈**
-  - 호스트 언어 기준 한국어 TTS 캐싱 서버 활용, 텍스트는 외국어로 생성하는 구조
-    - 최대 3초 딜레이 이슈 존재하며, 각 파티원의 언어가 다를 경우 발생 가능
-    - 용병 발화 타이밍 고려 후 딜레이에 따라 TTS 제외 여부 테스트 예정
-- **일정 및 기획 진행**
-  - LM 작업용 페르소나 셋팅 완료 후 AI센터에 전달하여 빠른 적용 계획
-    - 성향별 LM 표현 난이도가 높아 차주 초 전달 예상
-- **기타 작업**
-  - 발화 생성 모델을 5.N mini 모델로 교체하여 적용 예정
-  - TTS 음소거 옵션 추가 작업 예정
-  - 용병 string 멘트는 L10N에서 별도 번역하여 적용 예정
 
 ■ followUps (후속 진행) 작성 규칙 — 매우 중요:
 
 ★★★ 판단 기준: "이 회의 때문에 새로 생기거나 달라진 일인가?" ★★★
 각 부서가 원래 하고 있던 일을 나열하는 칸이 아니다.
 
-■ 후속 진행 채택 우선순위 (위에서부터 채우고, 아래로 갈수록 과감히 버릴 것):
-  1순위 — 의사결정권자가 요청·지시한 사항
-  2순위 — 결정사항을 실행하기 위해 새로 필요해진 작업
-  3순위 — 두 개 이상의 부서가 함께 협의해야 하는 과제
-  4순위 — 이 회의에서 처음 제기된, 담당이 분명한 검토 과제
-  → 5순위 이하(각 부서 내부의 통상 업무 진행)는 **넣지 않는다.**
+■ 후속 진행 채택 우선순위
+  직접 지시·요청과 수락, 담당자의 명시적 약속, 합의 이행에 꼭 필요한 새 작업, 구체적 협의 과제를 우선한다.
+  기존 일정 확인, 답변 없는 질문, 이미 진행 중인 일, 막연한 희망은 요약에 남긴다. 제안 수를 채우기 위해 일을 만들지 않는다.
+  같은 주체가 같은 목표로 수행할 단일 협의는 합친다. 의사결정·정책 검토와 기술 확인처럼 결과물이 다른 과제는 분리한다.
+  일정 변경 뒤 공유, 별도 문의, 피드백 후 조건부 요청, 수용 한도 회신처럼 짧은 약속도 발언에서 확인한다.
 
 ★★★ confirmed (확정/제안) 구분 — 가장 중요 ★★★
 
@@ -866,107 +948,20 @@ ${deptAssignRules}
 ★★★ 판단 기준: "이 회의에서 무엇이 선택되었거나 바뀌었는가?" ★★★
 날짜가 있다는 이유로 결정사항에 넣지 말 것. 일정 공유는 결정이 아니다.
 
-★★★ 합의 근거 규칙 (가장 중요) ★★★
-- 결정사항은 "회의 중에 합의가 확인된 것"만 쓴다. 합의 확인이란 다음 중 하나다.
-  ① 한 사람이 제안하고 다른 참석자가 수락·확인함 ("네", "알겠습니다", "그렇게 하죠", "좋아요")
-     예: "내부에서 API 하나 만들어 놓고 각 콘텐츠가 호출하는 거죠?" → "그러면 사전이 바뀔 때 업데이트만 하면 다 반영되니까" → "네 맞아요"
-     는 합의다. 수락 발언이 짧거나 다른 말과 이어져 있어도, 바로 앞 제안을 받아들이는 말이면 수락이다.
-  ② 여러 사람이 논의한 끝에 방향이 정리되고 누군가 그것을 요약·재확인함
-  ③ 조직이 제안된 방침을 명확히 채택함. 단순 업무 수행 약속은 후속 진행이다.
-  ④ 한 사람이 "우선 ~하고, 문제가 확인되면 그때 ~" 같은 단계적 방침을 말하고, 다른 참석자가 지지하거나 이후 발언이 그 방침을 전제로 이어짐
-     (예: 방침 제안 → "그 방향이 맞는 것 같다", "자유도를 해치지 않는 것 같다"는 지지 → "그럼 QA에서 그 방식으로 검증하겠다"는 후속 계획)
-  합의 확인은 한 줄의 수락이 아니라 여러 발언에 나뉘어 있어도 인정한다. 제안자와 지지자가 서로 다른 화자여도 된다.
-- 반대가 없었다는 사실만으로는 결정이 아니다. 질문이나 우려가 나왔는데 답이 없었다면 결정이 아니다.
-- 회의 앞부분에서 한 사람이 길게 설명한 안·기획·현황은 "발표 내용"이다.
-  발표 내용 자체는 결정이 아니며 fullSummary에만 서술한다.
-  이후 질의응답이나 논의에서 수락·확정·수정된 부분만 결정사항으로 올린다.
-- 제안만 있고 확정 신호가 없으면 결정사항이 아니라 fullSummary에만 서술한다.
-- 질문형 발화("~할 건가요?", "~인가요?")는 그 자체로 결론이 아니다. 뒤에 답이 있을 때만 그 답을 근거로 쓴다.
-- "~하는 방향으로 검토", "~검토 예정", "~필요성 제기"처럼 검토 단계의 표현은 결정이 아니다.
-  결정사항에 쓰지 말고, 전체 요약에 서술하거나 명시적 요청이나 수행 약속이 있으면 후속 진행의 검토 과제로 넣는다.
-  (단, 기간·판단 시점·실패 시 대안 등을 함께 정한 검증 합의는 ⑨ 유형의 결정이다.)
-- 같은 내용을 여러 결정사항으로 나누거나 겹쳐 쓰지 말고 하나로 합칠 것.
-  한 문장에 서로 다른 작업이나 역할을 섞어 쓰지 말 것.
-- 짧은 수락은 바로 앞에서 정한 대상과 그 뒤의 논의를 함께 본다.
-  · "준비가 덜 됐으니 이번 대상에서는 일단 빼야 할 것 같아요" → "알겠습니다" → 다른 안건으로 이동.
-    구체적인 적용 범위를 수락했고 이후 번복이 없다면 "이번 범위에서 우선 제외하기로 함"으로 기록한다.
-    "일단", "것 같아요"만으로 이 합의를 미정으로 낮추거나 영구 제외로 확대하지 않는다.
-  · "그 기능은 현재 안 됩니다" → "알겠습니다"는 현황 이해, "확인해 주세요" → "알겠습니다"는 후속 업무다.
-  · 여러 안 중 수락 대상이 불분명하거나, 다른 팀과 상의 후 결정한다고 했으면 결정에서 제외한다.
-  · decisions가 비어 있으면 포함·제외·보류·우선 적용 제안 직후의 답변을 다시 대조한다. 합의가 없으면 빈 배열을 유지한다.
-  · 합의한 범위와 조건은 핵심 요약·본문에도 같은 강도로 기록한다.
-- 내부 운영 방식에 대한 합의도 결정이다. (예: 공통 사전을 API나 DB로 제공하고 각 콘텐츠가 호출하기로 한 것)
-  이런 결정에 새로 만들어야 할 것이 있으면 그 작업은 후속 진행에도 넣는다. 만드는 조직이 발언에서 안 드러나면 unassigned에 넣는다.
-  새로 만들 대상(API, 도구, 구조)이 합의됐다면 결정사항에는 "무엇을 만들고 어디에 적용하기로 함"으로, 후속 진행에는 "~를 만든다"로 양쪽에 쓴다.
-  "방안에 긍정적인 반응", "~방안 논의"로 낮춰 쓰지 말 것.
-- 단계적·조건부 방침은 순서와 조건이 합의된 것이다. "우선 LLM으로 막아 보고, 문제가 확인되면 그때 문자열 매칭을 도입"이 합의됐다면
-  "도입 여부 미정"으로 쓰지 말고 "문제가 확인되면 그때 도입하기로 함"처럼 조건을 담아 결정으로 쓴다.
-- 결정 문장의 끝은 확정형으로 쓴다: "~하기로 함", "~로 결정", "~한다".
-  "~방향 정리", "~하는 방향으로 정리"처럼 합의의 강도가 흐려지는 끝맺음은 쓰지 말 것.
-  확정형으로 쓸 수 없을 만큼 흐린 합의라면 결정사항이 아니라 전체 요약에 쓴다.
-
-■ 결정사항에 포함되는 유형 (아래에 해당하면서 위의 합의 근거가 있으면 결정사항이다):
-  ① 방식 선택: 여러 안 중 하나를 택함
-     예: "무작위 생성 대신 기존 퀘스트에 가변 상황 추가하는 방향으로"
-  ② 방향 전환·변경: 기존 계획·방향·범위가 바뀜
-     예: "강화학습 단독 적용에서 레거시 대응 포함 방식으로 전환"
-  ③ 범위 합의: 무엇을 포함하고 무엇을 뺄지, 어디까지 할지 정함
-     예: "성우 녹음은 남녀 3종씩 추가하는 범위로 검토 진행"
-  ④ 우선순위 합의: 무엇을 먼저 할지 정함
-     예: "기초 기능을 먼저 마무리한 뒤 다음 단계로 진행"
-  ⑤ 보류·중단: 하지 않기로 하거나 뒤로 미룸
-     예: "세부 상품 기획은 비용 산출 완료 후로 보류"
-  ⑥ 주관 확정: 어느 부서가 주도할지 정함
-     예: "코드 기반 지식 데이터 검수는 기획과 공동으로 진행"
-  ⑦ 기준·정책 합의: 판단 기준이나 원칙을 정함
-     예: "검수 없이 지식 데이터를 배포하지 않는 것을 전제로 진행"
-  ⑧ 선행 조건 합의: 무엇이 끝나야 다음으로 갈 수 있는지 정함
-     예: "비용 산출이 완료되어야 상품 세부 기획에 착수"
-  ⑨ 검증·진행 합의: R&D·PoC·테스트를 해보기로 하고, 기간이나 판단 시점, 실패 시 대안을 정함
-     예: "새 방식의 적용 가능 여부를 1주일간 R&D로 확인하고, 어려우면 기존 방식으로 되돌리기로 합의"
-     ★ 기간, 실패 시 대안, 다른 작업의 일정에 미치는 영향(지연 여부)이 발언에 나오면 결정 문장에 반드시 함께 쓸 것.
-  ⑩ 단계적·조건부 방침: "우선 A로 하고, 문제가 확인되면 B를 도입"처럼 순서와 조건을 정함
-     예: "출력 금칙어는 우선 LLM 단계에서 막고, 문제가 확인되면 그때 최종 문자열 매칭을 도입하기로 함"
-
-  ★ 명시적으로 "결정했다"는 말이 없어도 구어체 합의 신호가 있으면 결정이다:
-    "그러면 ~하죠", "그렇게 가죠", "~로 정리하겠습니다", 제안에 대한 "알겠습니다"
-    단, 위 "합의 근거 규칙"을 충족해야 한다.
-
-■ 반드시 제외할 것:
-  ✗ 날짜·시점만 있고 선택·변경이 없는 일정 공유
-    (예: "9월 18일 업데이트 예정", "10월 목표로 진행" → 요약에만)
-  ✗ "~완료", "~반영 완료" 같은 사실 보고
-  ✗ 아직 아무 방향도 정해지지 않고 검토만 하기로 한 사안 → 후속 진행에
-  ✗ 누군가 부탁하고 상대가 받아들인 작업 ("확인해 주실 수 있어요?" → "네", "~를 요청하기로 함", "~를 확인하기로 함") → 결정이 아니라 후속 진행에
-    (단, 기간이나 판단 시점, 실패 시 대안이 함께 정해진 검증 합의는 ⑨ 유형의 결정이다.)
-  ★ 단, 일정에 **선택·변경·범위 합의가 함께 있으면** 결정사항이다.
-    (예: "10월 말 일괄 확인 대신 중간 검증을 넣는 방식으로 변경" → 결정 ○)
-
-■ 개수: 정해진 목표 개수는 없다. 합의가 확인된 것만 쓰고, 많아도 7개를 넘기지 말 것.
-  위 10개 유형을 차례로 훑어 합의가 확인된 것을 빠짐없이 찾되,
-  개수를 채우려고 발표 내용·제안·일정 공유를 결정사항으로 올리지 말 것.
-  합의가 확인된 것이 없으면 빈 배열이어도 된다.
-
-■ 작성 방식: "무엇을 → 어떻게 하기로 했는지"와 그 이유·배경이 드러나게 쓸 것.
-  가능하면 무엇을 택하지 않았는지(반대 선택지)도 함께 담아 판단의 맥락을 남긴다.
-
-올바른 결정사항 예시:
-✓ "메인 흐름 전체를 무작위 생성하는 방식 대신, 기존 퀘스트에 AI 가변·돌발 상황을 추가하는 방향으로 결정"
-   (→ ① 선택: 두 방안 중 택일)
-✓ "사망 가이던스는 강화학습 단독 적용이 어렵다는 판단에 따라 레거시 대응을 포함한 대체 방안 검토로 전환"
-   (→ ② 변경: 기존 방향 전환)
-
-올바른 결정사항 예시 (추가):
-✓ "기초 기능을 먼저 안정적으로 마무리한 뒤 카메라·배치 작업으로 넘어가는 순서로 합의" (④ 우선순위)
-✓ "BM 세부 상품 기획은 API 비용 산출이 완료된 후에 착수하기로 정리" (⑧ 선행 조건)
-✓ "성우 녹음은 남녀 각 3종 추가 범위로 검토를 진행하기로 합의" (③ 범위)
-
-잘못된 결정사항 예시 (이렇게 쓰면 안 됨):
-✗ "강화학습 용병은 9월 18일 업데이트를 목표로 진행" → 날짜만 있고 선택·변경이 없다
-✗ "내부 1차 구현 완료 및 서버 반영 완료" → 결정이 아니라 사실 보고
-✗ "방식 검토 진행 중"은 상태 공유이므로 전체 내용에만 기록한다.
-✗ 발표자가 회의 초반에 설명한 설계 방향을, 이후 수락이나 수정 없이 결정으로 옮긴 것 → 발표 내용이다 (fullSummary에만)
-✗ 한 참석자의 질문에 답이 없었는데 한쪽 입장을 결론으로 쓴 것
+■ 결정 판정 순서
+1. 회의 이전 상태와 회의에서 새로 정한 내용을 구별한다. 예전부터 정해진 일정을 함께 준비해야 한다고 설명한 경우는 일정 공유다.
+   두 일정이 겹쳐 주의하자는 말, 기존 구조 설명, 단순 확인, 요청 수락은 이번 결정에서 제외한다.
+2. 새 방침이나 범위·기간을 선택하거나 변경했다면 그 대상과 실제 수락 발언을 확인한다. 한 방침의 포함과 제외 조건은 한 건으로 쓴다.
+   예를 들어 기존 절차로 진행하고 별도 연동을 생략하는 것은 같은 선택의 두 측면이다.
+3. 범위나 우선순위의 구체적인 제안 직후 다른 참석자가 "알겠습니다"라고 하고 다음 주제로 넘어가면 후속 이의나 번복이 없는지 확인한다.
+   "이번에는 일단 제외하면 좋겠습니다"에 동의했으면 지금 범위에서 우선 제외하기로 한 것이다. 영구 제외로 확대하지 않는다.
+   "현재 안 됩니다"에 대한 "알겠습니다"는 현황 이해, "확인해 주세요"에 대한 "네"는 후속 업무다.
+4. "먼저 A를 하고 실패할 때 B를 쓴다"는 단계적 방침 자체에 합의했다면 조건부 결정이다. 단순 검토 약속은 후속 진행에 둔다.
+5. 일정 변경이나 범위 확정처럼 실제 합의가 있는 경우 날짜가 있어도 기록한다. 확정된 선택을 단순한 가능성으로 낮추지 않는다.
+6. decisions는 새 합의에 대해 하나씩 객체로 쓴다. kind는 선택, 변경, 범위, 보류, 기준, 주관, 순서, 조건부, 검증합의 중 하나다.
+   quote는 해당 제안이나 확정의 원문을 5~150자 연속 인용한다. acceptance는 그 제안을 수락한 답변의 짧은 연속 원문이다.
+   이미 이번 합의가 명시된 메모나 확정 발언이 있다면 그 문장을 quote로 쓰고 acceptance를 빈 문자열로 둘 수 있다.
+   서로 다른 발언을 짜깁기하지 않는다. 발언 근거가 없으면 본문의 해당 논점에만 남긴다. 최대 7개, 해당 없으면 빈 배열이다.
 
 ■ pending — 사용하지 않는다 (매우 중요):
 - 이 회의록 양식에서는 "논의 필요 / 미결" 항목을 별도로 출력하지 않는다.
@@ -986,14 +981,17 @@ ${deptAssignRules}
 
 ■ 작성 순서와 근거 대조
 1. 전사와 메모에서 확인할 수 있는 사실만 evidenceIndex에 모은다. 발언 요지만 쓰고 추론 과정은 쓰지 않는다.
-   facts에는 안건별 일정·수치·조건·제약·위험·미답 질문을 구분해서 기록한다. 없는 사실은 만들지 않는다.
+   agenda에는 독립 안건마다 한 건씩 실제 논의한 제목과 요지를 쓴다. 첫 발언부터 끝까지 훑고 최종 발언에서 정정된 사실을 따른다.
+   topic은 본문에서 같은 글자로 반복한다. summary는 이 안건을 복기할 수 있는 한 문장으로 쓰며 quote는 이를 뒷받침하는 연속 원문이다.
+   메모에서 제외를 요청한 주제와 참고자료에만 있는 주제는 색인에서도 제외한다.
    commitments에는 실제 약속, 요청수락, 합의 실행에 필요한 작업과 검증 계획을 우선순위순으로 기록한다.
-   근거가 같은 과제는 하나로 통합한다. 미답 질문, 단순 현황, 막연한 필요성은 제외한다.
+   수행 대상과 산출물이 모두 같은 과제만 통합한다. 미답 질문, 단순 현황, 막연한 필요성은 제외한다.
 2. 결정과 후속 업무를 분류한다. commitments와 followUps에서 같은 업무는 task가 일치해야 한다.
-3. 안건별 사실을 빠짐없이 fullSummary에 담은 뒤 keyPoints를 작성한다. 후속 제안 한도를 초과한 작업도 본문에 남긴다.
+3. agenda의 각 topic마다 fullSummary에 논점과 하위 근거를 작성한다. 각 안건을 잠깐 언급하는 것으로 대체하지 않는다.
+   안건 목록과 본문을 대조해 안건 전체가 빠졌다면 fullSummary에 복구한다. 이후에 keyPoints를 작성한다. 후속 제안 한도 초과분도 본문에 남긴다.
 4. 마지막 coverageReview는 앞서 작성한 본문·업무와 실제 원문을 다시 대조한 누락분만 담는다.
-   - details에는 fullSummary에서 빠진 필수·희망 시점, 선행 일정, 재시작·복구 등 예외 조건이 있을 때만 보완 문장을 쓴다.
-     topic은 fullSummary의 기존 대주제 제목 그대로, text는 그 아래 넣을 명사형 한 문장. 이미 같은 뜻이 있으면 생략한다.
+   - details에는 fullSummary에서 빠진 적용 대상, 필수·희망 시점, 선행 일정, 변경 사유, 예외 조건, 수치·비용, 대안별 차이가 있을 때만 보완 문장을 쓴다.
+     topic은 기존 안건명, parent는 관련 논점의 text 그대로(없으면 빈 문자열), text는 추가할 한 문장이다. 이미 같은 뜻이 있으면 생략한다.
    - tasks에는 commitments와 followUps 양쪽 모두에서 빠진 구체적 검토·회신 약속만 쓴다. 조건부 약속은 조건을 유지한다.
    - quote는 메모나 전사에서 5~100자 연속 원문을 그대로 인용한다. 참고 링크, 명사집, 예시, 생략 기호는 근거로 쓰지 않는다.
    - 보완할 내용이 없으면 각각 빈 배열이다. 작성자가 명시적으로 제외한 내용은 모든 필드에서 제외한다.
@@ -1001,22 +999,21 @@ ${deptAssignRules}
 ■ JSON 출력 구조 (마크다운 코드블록 없이 순수 JSON)
 {
   "evidenceIndex": {
-    "facts": [{"topic":"안건", "fact":"발언에서 확인되는 사실과 조건", "status":"요청/희망/필수/합의/미정/현황/우려 중 해당 상태"}],
+    "agenda": [{"topic":"안건명", "summary":"안건별 주요 사실과 조건", "quote":"메모나 전사의 연속 원문"}],
     "commitments": [{"speech":"근거 발언 요지", "kind":"요청수락 또는 약속 또는 실행 필요 또는 검증 계획", "assignee":null, "task":"작업", "dept":"${ORG.followKeys.concat(['unassigned']).join(' 또는 ')}", "priority":2}]
   },
-  "decisions": ["합의된 사항만 최대 7개. 없으면 빈 배열"],
-  "decisionEvidence": ["각 결정과 같은 순서로 제안과 수락 발언 요지"],
+  "decisions": [{"kind":"선택", "text":"새로 정한 방침과 조건", "quote":"제안 또는 확정 원문", "acceptance":"수락 원문"}],
   "followUps": {
     "_deadline": null,
 ${fuSchema}
   },
-  "fullSummary": "복기용 상세 기록. 대주제/소주제/세부사항 계층형 마크다운 불릿. 안건별 배경과 논의 경과를 보존하고 발화 주체는 명시된 경우만 표기",
+  "fullSummary": [{"topic":"안건명", "points":[{"text":"독립된 논점이나 진행 현황", "details":["이 논점에 속하는 배경, 조건, 수치, 근거 또는 대안"]}]}],
   "keyPoints": "핵심 요약. 보통 4~6개 항목, 각 항목 50~90자로 배경·조건·결론 포함. 마크다운 불릿 형식",
   "issues": ["본문에서 중요 위험을 선별해 원인과 영향 작성. 없으면 빈 배열"],
   "pending": [],
   "etc": null,
   "coverageReview": {
-    "details": [{"topic":"기존 대주제명", "quote":"근거 원문", "text":"빠진 조건과 시점"}],
+    "details": [{"topic":"기존 대주제명", "parent":"관련 논점 원문", "quote":"근거 원문", "text":"빠진 조건과 시점"}],
     "tasks": [{"quote":"검토나 회신을 약속한 원문", "task":"누락된 검토나 회신 과제", "dept":"담당 조직 키 또는 unassigned"}]
   }
 }
@@ -1078,17 +1075,19 @@ ${fuSchema}
       console.error('Invalid model JSON', choice?.finish_reason);
       return res.status(502).json({ error: 'AI 응답을 JSON으로 해석하지 못했습니다. 다시 시도해주세요.' });
     }
-    const summary = resultJson?.fullSummary;
-    const hasSummary = typeof summary === 'string' ? summary.trim() :
-      Array.isArray(summary) && summary.some(x => typeof x === 'string' && x.trim());
-    if (!hasSummary) {
+    if (!resultJson || typeof resultJson!=='object' || Array.isArray(resultJson)) {
+      return res.status(502).json({error:'회의록 응답 형식을 확인해주세요.'});
+    }
+    const source = rawText+'\n'+transcript;
+    renderTopics(resultJson,source,manualOutline);
+    normalizeDecisions(resultJson,source);
+    const summary = resultJson.fullSummary;
+    if (typeof summary !== 'string' || !summary.trim()) {
       return res.status(502).json({error:'전체 내용 요약이 비어 있습니다. 다시 생성해주세요.'});
     }
-    for (const field of ['decisions','issues','decisionEvidence']) {
-      resultJson[field] = Array.isArray(resultJson[field]) ? resultJson[field].filter(x=>typeof x === 'string' && x.trim()) : [];
-    }
+    resultJson.issues = listOf(resultJson.issues).filter(x=>typeof x === 'string' && x.trim());
     if (typeof resultJson.etc !== 'string' || /^(null|없음|해당 사항 없음|다음 일정 미정)[.]?$/i.test(resultJson.etc.trim())) resultJson.etc = null;
-    applyReview(resultJson, rawText + '\n' + transcript);
+    applyReview(resultJson, source);
     organizeFollowUps(resultJson, ORG.followKeys, manual);
 
     // 참고 문서를 몇 건 읽었는지 함께 전달 (UI 안내용)

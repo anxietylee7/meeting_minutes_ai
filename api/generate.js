@@ -158,6 +158,24 @@ function similarity(left, right) {
   return (2 * common) / (a.size + b.size || 1);
 }
 
+// 같은 대상의 확인 업무를 짧게 재진술한 경우만 묶는다. 예: 일정 확인 / 공식 여부와 일정을 확인해 공유.
+// 대상, 확인 항목, 실행 단계가 달라지면 별도 후보로 보존한다.
+function checkScope(task) {
+  const m = task.normalize('NFC').trim().match(/^(.+?)\s*확인(?:하기|하여 공유|해 공유| 후 공유| 및 공유|해서 공유)?[.。]?$/u);
+  if (!m) return null;
+  const words = m[1].toLowerCase().split(/[\s,·/]+/u).filter(Boolean)
+    .map(w => w.length > 1 ? w.replace(/[을를과와의]$/u,'') : w);
+  const fields = ['일정','환경','상태','방법','범위','비용','기한','조건','가능','여부','공식','테스트','버전','장소','시간'];
+  const i = words.findIndex(w => fields.includes(w));
+  if (i < 1 || i >= words.length-1 || !words.slice(i).every(w => fields.includes(w))) return null;
+  return {subject:words.slice(0,i).join(' '), fields:new Set(words.slice(i))};
+}
+function sameCheckScope(a,b) {
+  if (!a || !b || a.subject !== b.subject) return false;
+  const [small,large] = a.fields.size <= b.fields.size ? [a.fields,b.fields] : [b.fields,a.fields];
+  return small.size >= 2 && [...small].every(w => large.has(w));
+}
+
 // 표현만 다른 후보를 묶을 때도 날짜, 대상, 담당, 실행 단계가 다르면 보존한다.
 // 유사한 문장은 지우지 않고 화면에서 각각 선택할 수 있도록 묶는다.
 function similarTask(a, b) {
@@ -168,6 +186,8 @@ function similarTask(a, b) {
     ...['해제','금지','취소','허용','차단','이전','이후','제외','불가','미적용','중단','재개','생성','삭제','수락','스킵','입장','퇴장','테스트','배포','클라이언트'].filter(w => t.includes(w))
   ].sort().join('|');
   if (signature(a.task) !== signature(b.task)) return false;
+  const left = checkScope(a.task), right = checkScope(b.task);
+  if (left || right) return sameCheckScope(left,right);
   const score = similarity(a.task, b.task);
   if (score >= 0.82) return true;
   const action = t => compact(t).match(/(협의|공유|검토|전달|요청|확인|논의)(?:하기|예정|진행)?$/)?.[1];
@@ -425,6 +445,7 @@ function organizeFollowUps(data, keys, manual) {
   for (const row of rows) {
     if (manualKeys.has(compact(row.task))) continue;
     const prev = distinct.find(x => compact(x.task) === compact(row.task)
+      && (x.dept === row.dept || [x.dept,row.dept].includes('unassigned'))
       && (!x.assignee || !row.assignee || x.assignee === row.assignee));
     if (!prev) { distinct.push(row); continue; }
     if (prev.dept === 'unassigned') prev.dept = row.dept;
@@ -436,8 +457,14 @@ function organizeFollowUps(data, keys, manual) {
   const groups = [];
   for (const {priority, marked, ...row} of distinct) {
     const match = groups.find(x => similarTask(x, row));
-    if (match) (match.alternatives ||= []).push(row);
-    else groups.push(row);
+    if (!match) { groups.push(row); continue; }
+    const oldScope = checkScope(match.task), newScope = checkScope(row.task);
+    if (sameCheckScope(oldScope,newScope) && newScope.fields.size > oldScope.fields.size
+        && (!match.assignee || row.assignee) && (match.dept === 'unassigned' || match.dept === row.dept)
+        && (match.basis !== 'stated' || row.basis === 'stated')) {
+      const {alternatives = [], ...shorter} = match;
+      Object.assign(match, row, {alternatives:[shorter, ...alternatives]});
+    } else (match.alternatives ||= []).push(row);
   }
   data.followUps = followUps;
   data.suggestedFollowUps = groups.slice(0,5);
@@ -880,6 +907,9 @@ ${deptClassRules}
 ■ confirmed: false (제안) — AI가 추가로 발굴한 것
   ">>" 표시가 없지만, 회의 내용상 후속 작업으로 보이는 것.
   작성자가 미처 표시하지 못하고 넘어갔을 수 있는 항목을 찾아내는 역할이다.
+  - 같은 대상의 같은 확인 업무는 확인할 사항을 한 문장에 모은다. 확인 후 결과를 공유한다는 표현만 달라진 경우 별도 제안하지 않는다.
+  - 담당자·기한·대상·실행 단계가 다르면 따로 둔다. 방법을 알아보겠다는 발언을 실제 적용·배포 약속으로 확대하지 않는다.
+  - 선행 작업이 필요한 시점과 일정을 잡는 시점을 구분한다. 원문에 없는 기한이나 조건을 붙이지 않는다.
   - 아래 "채택 우선순위"와 "제외 대상"을 적용해 선별한다.
   - **최대 5개까지만** 제안한다. 확신이 약한 것은 넣지 말 것.
   - 이미 confirmed: true 로 들어간 항목과 중복되는 내용은 제안하지 말 것.

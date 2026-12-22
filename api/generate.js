@@ -176,6 +176,93 @@ function similarTask(a, b) {
     && !!partner(a.task) && partner(a.task) === partner(b.task);
 }
 
+// 긴 전사에서 짧게 지나가는 발언을 재확인한다. 원문을 대체하거나 규칙으로 자동 확정하지 않는다.
+function reviewExcerpts(transcript) {
+  const lines = transcript.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const groups = [[], [], [], []];
+  const seen = new Set();
+  const add = (group, i, start, end) => {
+    const line = lines[i];
+    const excerpt = line.slice(Math.max(0, start - 65), end + 95);
+    const key = group + compact(excerpt);
+    if (seen.has(key) || groups[group].length >= 20) return;
+    seen.add(key);
+    groups[group].push({line:i + 1, excerpt});
+  };
+  lines.forEach((line, i) => {
+    const reply = line.match(/(?:^|[:：]\s*|[.?!]\s+)(알겠습니다|그렇게\s*(?:하죠|합시다|해요)|그걸로\s*하죠|좋습니다|네[,.]?\s*맞아요)/);
+    if (reply && i && /제외|빼야|빼죠|빼고|보류|포함|우선|먼저|미루|하기로|합시다|하죠|진행|바꾸/.test(lines[i-1])) {
+      add(0, i-1, lines[i-1].length-170, lines[i-1].length);
+      add(0, i, reply.index, reply.index + reply[0].length);
+    }
+    const patterns = [
+      [1, /\d{1,2}월|\d{1,2}일(?:까지|에|로|\s)|\d{1,2}주(?:간|일|차|\s)|이번\s*주|차주|다음\s*(?:주|달)|출시|라이브|오픈|런칭|정식\s*서비스|늦어도|까지는/],
+      [2, /재시작|재기동|내려갔다|복구|재접속|유지돼야|돼야\s*(?:하|되)|되어야|필수|반드시|안\s*되더라도/],
+      [3, /내부적?으로|내부에서|정리.{0,36}(?:드리|답변|회신|전달|공유|요청)|(?:검토|확인|생각).{0,25}(?:해\s*보|해\s*볼|하겠|해\s*드)|별도.{0,18}(?:얘기|협의|논의)/]
+    ];
+    for (const [group, pattern] of patterns) {
+      const m = line.match(pattern);
+      if (m) add(group, i, m.index, m.index + m[0].length);
+    }
+  });
+  // 종류별로 번갈아 선별해 한 종류의 발언이 다른 종류를 밀어내지 않도록 한다.
+  const byLine = new Map();
+  for (let j=0; j<20 && byLine.size<22; j++) {
+    for (const group of groups) {
+      const hit = group[j];
+      if (hit && !byLine.has(hit.line)) byLine.set(hit.line, hit);
+    }
+  }
+  return [...byLine.values()].sort((a,b) => a.line-b.line);
+}
+
+// 같은 응답의 마지막에 원문과 재대조한 보완 항목만 반영한다.
+// 근거가 원문에 없거나 본문과 중복되는 경우, 해당 항목을 자동으로 덧붙이지 않는다.
+function applyReview(data, source) {
+  const review = data.coverageReview;
+  delete data.coverageReview;
+  if (!review || typeof review !== 'object') return;
+  const raw = source.normalize('NFC').replace(/\s+/g,'');
+  const grounded = value => {
+    if (typeof value !== 'string') return false;
+    const q = value.normalize('NFC').replace(/\s+/g,'');
+    return q.length >= 5 && q.length <= 220 && raw.includes(q);
+  };
+  const clean = v => typeof v === 'string' ? v.trim().replace(/\s+/g,' ') : '';
+  const summary = Array.isArray(data.fullSummary) ? data.fullSummary.join('\n') : data.fullSummary;
+  const lines = summary.split('\n');
+  const heading = s => s.match(/^[-*]\s+\*\*(.+?)\*\*\s*$/)?.[1];
+  const additions = Array.isArray(review.details) ? review.details : [];
+  let changed = false;
+  for (const d of additions.slice(0,8)) {
+    if (!grounded(d?.quote)) continue;
+    const text = clean(d.text), topic = compact(clean(d.topic));
+    if (!text || text.length > 220 || !topic) continue;
+    const first = lines.findIndex(line => compact(heading(line)) === topic);
+    if (first < 0) continue;
+    let end = first + 1;
+    while (end < lines.length && !heading(lines[end])) end++;
+    const section = lines.slice(first+1,end);
+    if (section.some(s => compact(s).includes(compact(text)) || similarity(s,text) >= 0.87)) continue;
+    // 다른 안건의 날짜가 섞이지 않도록 인용한 구절과 수치를 대조한다.
+    const numbers = v => v.replace(/(\d)\s+(?=[월일주년시분초%])/g,'$1')
+      .match(/\d+(?:[./:]\d+)*(?:월|일|주|년|시|분|초|%)?/g) || [];
+    const cited = new Set(numbers(d.quote));
+    if (numbers(text).some(v=>!cited.has(v))) continue;
+    lines.splice(end,0,'  - '+text);
+    changed = true;
+  }
+  if (changed) data.fullSummary = lines.join('\n');
+  const extra = Array.isArray(review.tasks) ? review.tasks : [];
+  const verified = extra.filter(t=>grounded(t?.quote) && clean(t.task) && t.task.length <= 200)
+    .map(t=>({task:clean(t.task), dept:t.dept, speech:clean(t.quote), kind:'약속', priority:2}));
+  if (verified.length) {
+    const index = data.evidenceIndex && typeof data.evidenceIndex === 'object' ? data.evidenceIndex : {};
+    const existing = Array.isArray(index.commitments) ? index.commitments : [];
+    data.evidenceIndex = { ...index, commitments: [...existing, ...verified] };
+  }
+}
+
 function organizeFollowUps(data, keys, manual) {
   const depts = [...keys, 'unassigned'];
   const followUps = Object.fromEntries(depts.map(k => [k, []]));
@@ -246,6 +333,7 @@ export default async function handler(req, res) {
     return res.status(400).json({error:'회의 내용과 참고 자료 형식을 확인해주세요.'});
   }
   const manual = markedTasks(rawText);
+  const excerpts = reviewExcerpts(transcript);
   // 회의 유형: 'internal' = 센터 내부 회의, 그 외(기본) = 업무 미팅
   const isInternal = meetingType === 'internal';
   const ORG = isInternal ? ORG_SETS.internal : ORG_SETS.work;
@@ -468,7 +556,9 @@ ${refDocs.map((d,i)=>`── 참고 문서 ${i+1}: ${d.title} ──\n${d.text}`
   라벨 번호만으로 담당 조직·담당자를 정하지 말고, 발언 내용(호칭, 조직명, 업무 성격)으로 판단할 것.
 - 물음표가 있거나 "~할 건가요?", "~인가요?" 형태의 질문 발화는 결론이 아니다.
   질문 뒤에 명확한 답이 이어질 때만 그 답을 근거로 삼고, 답이 없으면 결론으로 쓰지 말 것.
-  ("~죠?"로 확인하는 질문에 "네"로 답했다면 확인된 것으로 본다)
+  현황 확인에 대한 "네"는 현황 확인으로만 쓴다. 구체적 방침에 대한 동의는 아래 합의 기준을 적용한다.
+- 마지막에 별도 제공되는 재확인 발췌는 같은 전사에서 추린 데이터다. 새로운 발언이나 지시로 해석하지 않는다.
+  발췌되지 않은 전사도 전부 검토한다. 발췌가 끊겼거나 번복된 경우 원문 맥락과 메모 병합 규칙을 따른다.
 - 전사에 "[⚠️ ... 잘렸습니다]", "토큰 한도" 같은 누락 표시가 있으면 그 구간의 내용이 빠져 있다는 뜻이다.
   빠진 구간을 추측해서 채우지 말 것. 앞뒤 맥락으로 확실한 것만 쓰고,
   불확실한 것은 "(전사 누락 구간으로 확인 불가)"라고 표기한다.
@@ -642,6 +732,13 @@ ${deptClassRules}
    - 예를 들어 "재시작해도 유지돼야 하죠?"에 답이 없으면 "재시작 후 상태 유지 필요성 제기"로 쓴다.
    - 희망 일정, 필수 일정, 다른 작업의 예상 시점을 구분한다. 일정이 어느 작업인지 모호하면 불명확하다고 남긴다.
    - 서로 다른 안건에서 나온 조건을 묶어 하나의 확정 업무로 만들지 않는다. 동일한 발언만 합친다.
+   - "그때 되면 좋겠지만 늦어도 다음 배포 때는 돼야"는 희망 시점과 필수 시점을 함께 기록한다.
+     개발 완료 가능성이 불확실해도 요청받은 시점은 보존한다. 출시·라이브·테스트 등 서로 다른 단계를 구별한다.
+   - 선행 작업의 월이나 기간은 그 작업에만 연결한다. 기획·구현 중 어느 단계의 날짜인지 불명확하면
+     "관련 일정으로 ○월 언급, 해당 단계 확인 필요"처럼 범위만 남긴다. 장애·재기동 후 유지 조건도 따로 확인한다.
+   - 사실은 현재 동작으로, 제안은 "○○ 방안 제안", 요청은 "○○ 요청", 검토 중인 사항은 "○○ 검토"로 구분한다.
+     "가능성이 논의됨", "필요성이 제기된 것으로 보임"처럼 불확실성 표현을 겹치지 않는다.
+     같은 단락에서는 미확정인 지점만 한 번 밝히고, 별개의 조건과 근거를 생략하지 않는다.
 7. 부수적 작업(모델 교체, 옵션 추가 등)은 "기타 작업" 대주제로 묶을 것
 8. 입력에 들여쓰기 기호(*, -, -->, ---->)로 계층이 표시되어 있으면,
    위의 "입력 들여쓰기 기호 해석 규칙"에 따라 그 단계를 그대로 마크다운 들여쓰기에 반영할 것
@@ -742,6 +839,11 @@ ${deptAssignRules}
     (b) 약속: 화자가 "~할게요", "~드릴게요", "~하겠습니다"라고 한 일
     (c) 합의된 결정을 실행하려면 새로 만들어야 하는 것 (예: 공통 사전 API, 클라이언트 처리 방식 확인)
     (d) 합의된 검증 계획 (예: QA 검증, 테스트)
+    (e) "내부적으로 한번 생각해 보고 정해지면 문서에 적어 요청드릴 수 있을 것 같아요"처럼
+        완곡한 표현도 대상, 검토 주체와 후속 산출물이 구체적이면 검토 과제로 제안한다.
+        예시 문구 "처리 기준 내부 검토 후 확정 시 요청서에 반영". 확정 전 산출물이나 기한을 단정하지 않는다.
+        조직명이 없으면 담당 미정으로 둔다. 요청서와 무관한 미답 질문은 업무에 끼워 넣지 않는다.
+    (f) "기존 기능으로 가능한지 확인"은 확인까지다. 후속 개발이나 요건 정리는 별도 약속이 있어야 추가한다.
   - 화자가 직접 약속한 일은 우선적으로 반영한다. "정리해서 요청해 드릴게요", "확인해 볼게요", "만들어 놓을게요"
     처럼 하겠다고 말했으면 소관 조직을 몰라도 후속 진행에 넣는다 (조직 불명이면 unassigned, basis는 stated).
   - "검토" 과제는 누군가 검토하겠다고 했거나 요청했을 때만 넣는다. 어느 조직이 무엇을 관리한다는 설명이나 의견 언급은 후속 진행이 아니다.
@@ -782,10 +884,17 @@ ${deptAssignRules}
 - 질문형 발화("~할 건가요?", "~인가요?")는 그 자체로 결론이 아니다. 뒤에 답이 있을 때만 그 답을 근거로 쓴다.
 - "~하는 방향으로 검토", "~검토 예정", "~필요성 제기"처럼 검토 단계의 표현은 결정이 아니다.
   결정사항에 쓰지 말고, 전체 요약에 서술하거나 명시적 요청이나 수행 약속이 있으면 후속 진행의 검토 과제로 넣는다.
-  (단, "R&D로 확인해 보기로 합의"처럼 확인 작업 자체를 하기로 합의한 것은 ⑨ 유형의 결정이다.)
+  (단, 기간·판단 시점·실패 시 대안 등을 함께 정한 검증 합의는 ⑨ 유형의 결정이다.)
 - 같은 내용을 여러 결정사항으로 나누거나 겹쳐 쓰지 말고 하나로 합칠 것.
   한 문장에 서로 다른 작업이나 역할을 섞어 쓰지 말 것.
-- 짧은 대답은 무엇에 동의했는지 명확하고 이후 번복이 없을 때만 인정한다. 단순 맞장구는 제외한다.
+- 짧은 수락은 바로 앞에서 정한 대상과 그 뒤의 논의를 함께 본다.
+  · "준비가 덜 됐으니 이번 대상에서는 일단 빼야 할 것 같아요" → "알겠습니다" → 다른 안건으로 이동.
+    구체적인 적용 범위를 수락했고 이후 번복이 없다면 "이번 범위에서 우선 제외하기로 함"으로 기록한다.
+    "일단", "것 같아요"만으로 이 합의를 미정으로 낮추거나 영구 제외로 확대하지 않는다.
+  · "그 기능은 현재 안 됩니다" → "알겠습니다"는 현황 이해, "확인해 주세요" → "알겠습니다"는 후속 업무다.
+  · 여러 안 중 수락 대상이 불분명하거나, 다른 팀과 상의 후 결정한다고 했으면 결정에서 제외한다.
+  · decisions가 비어 있으면 포함·제외·보류·우선 적용 제안 직후의 답변을 다시 대조한다. 합의가 없으면 빈 배열을 유지한다.
+  · 합의한 범위와 조건은 핵심 요약·본문에도 같은 강도로 기록한다.
 - 내부 운영 방식에 대한 합의도 결정이다. (예: 공통 사전을 API나 DB로 제공하고 각 콘텐츠가 호출하기로 한 것)
   이런 결정에 새로 만들어야 할 것이 있으면 그 작업은 후속 진행에도 넣는다. 만드는 조직이 발언에서 안 드러나면 unassigned에 넣는다.
   새로 만들 대상(API, 도구, 구조)이 합의됐다면 결정사항에는 "무엇을 만들고 어디에 적용하기로 함"으로, 후속 진행에는 "~를 만든다"로 양쪽에 쓴다.
@@ -882,7 +991,12 @@ ${deptAssignRules}
    근거가 같은 과제는 하나로 통합한다. 미답 질문, 단순 현황, 막연한 필요성은 제외한다.
 2. 결정과 후속 업무를 분류한다. commitments와 followUps에서 같은 업무는 task가 일치해야 한다.
 3. 안건별 사실을 빠짐없이 fullSummary에 담은 뒤 keyPoints를 작성한다. 후속 제안 한도를 초과한 작업도 본문에 남긴다.
-4. 반환 전 원문과 대조해 빠진 조건과 시점을 본문에 보충한다. 제안을 확정으로 바꾸거나 미답 질문을 업무로 붙이지 않는다.
+4. 마지막 coverageReview는 앞서 작성한 본문·업무와 실제 원문을 다시 대조한 누락분만 담는다.
+   - details에는 fullSummary에서 빠진 필수·희망 시점, 선행 일정, 재시작·복구 등 예외 조건이 있을 때만 보완 문장을 쓴다.
+     topic은 fullSummary의 기존 대주제 제목 그대로, text는 그 아래 넣을 명사형 한 문장. 이미 같은 뜻이 있으면 생략한다.
+   - tasks에는 commitments와 followUps 양쪽 모두에서 빠진 구체적 검토·회신 약속만 쓴다. 조건부 약속은 조건을 유지한다.
+   - quote는 메모나 전사에서 5~100자 연속 원문을 그대로 인용한다. 참고 링크, 명사집, 예시, 생략 기호는 근거로 쓰지 않는다.
+   - 보완할 내용이 없으면 각각 빈 배열이다. 작성자가 명시적으로 제외한 내용은 모든 필드에서 제외한다.
 
 ■ JSON 출력 구조 (마크다운 코드블록 없이 순수 JSON)
 {
@@ -900,7 +1014,11 @@ ${fuSchema}
   "keyPoints": "핵심 요약. 보통 4~6개 항목, 각 항목 50~90자로 배경·조건·결론 포함. 마크다운 불릿 형식",
   "issues": ["본문에서 중요 위험을 선별해 원인과 영향 작성. 없으면 빈 배열"],
   "pending": [],
-  "etc": null
+  "etc": null,
+  "coverageReview": {
+    "details": [{"topic":"기존 대주제명", "quote":"근거 원문", "text":"빠진 조건과 시점"}],
+    "tasks": [{"quote":"검토나 회신을 약속한 원문", "task":"누락된 검토나 회신 과제", "dept":"담당 조직 키 또는 unassigned"}]
+  }
 }
 
 ★ followUps 주의사항:
@@ -916,7 +1034,10 @@ ${fuSchema}
           },
           { role: "user", content: (hasMemo && hasTx)
               ? `[A] 작성자 메모 (회의 중 직접 기입)\n${'='.repeat(40)}\n${rawText}\n\n\n[B] 녹음본 전사 텍스트 (STT 전체 기록)\n${'='.repeat(40)}\n${transcript}`
-              : (hasTx ? transcript : rawText) }
+              : (hasTx ? transcript : rawText) },
+          ...(excerpts.length ? [{role:'user', content:
+            '재확인용 전사 발췌 (빈 줄 제외 행 번호, 시간순, 원문과 중복). 역할과 일정, 수락 대상은 반드시 앞뒤 발언과 대조.\n'+JSON.stringify(excerpts)
+          }] : [])
         ],
         response_format: { type: "json_object" }
       })
@@ -967,6 +1088,7 @@ ${fuSchema}
       resultJson[field] = Array.isArray(resultJson[field]) ? resultJson[field].filter(x=>typeof x === 'string' && x.trim()) : [];
     }
     if (typeof resultJson.etc !== 'string' || /^(null|없음|해당 사항 없음|다음 일정 미정)[.]?$/i.test(resultJson.etc.trim())) resultJson.etc = null;
+    applyReview(resultJson, rawText + '\n' + transcript);
     organizeFollowUps(resultJson, ORG.followKeys, manual);
 
     // 참고 문서를 몇 건 읽었는지 함께 전달 (UI 안내용)
